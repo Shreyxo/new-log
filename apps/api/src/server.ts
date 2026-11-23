@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { loadEnvFile } from "node:process";
 import { z } from "zod";
-import { readInternalIdentity } from "./auth.js";
+import { authenticateRequest, readInternalIdentity } from "./auth.js";
 import { prisma } from "./db.js";
 import { toJson } from "./json.js";
 import { ApiDomainError } from "./errors.js";
@@ -236,7 +236,7 @@ async function readBytes(request: IncomingMessage, maxBytes: number): Promise<Bu
 }
 
 async function authenticatedUser(request: IncomingMessage) {
-  const identity = readInternalIdentity(request);
+  const identity = await authenticateRequest(request);
   if (!identity) return null;
   const user = await prisma.user.findUnique({
     where: { id: identity.userId },

@@ -28,6 +28,8 @@
     "bcryptjs": "^3.0.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "firebase": "^13.4.0",
+    "firebase-admin": "^14.5.1",
     "lucide-react": "^1.54.0",
     "next": "^14.2.35",
     "next-auth": "^4.24.15",

@@ -51,3 +51,10 @@ next-env.d.ts
 
 /scripts/uat-screenshots/
 /scripts/uat-verification-results.json
+/scripts/apply-migration.ts
+/scripts/check-hod-login.ts
+/scripts/find-demo-users.ts
+/scripts/get-db-data.ts
+/scripts/get-sample-users.ts
+/scripts/remove-demo-data.ts
+/scripts/test-auth-call.ts

@@ -174,6 +174,68 @@ export async function verifyFirebaseIdToken(
 }
 
 /**
+ * Verifies a Firebase session cookie using the Firebase Admin SDK.
+ */
+export async function verifyFirebaseSessionCookie(
+  sessionCookie: string,
+  checkRevoked = true,
+): Promise<VerifyTokenResult> {
+  if (!sessionCookie || typeof sessionCookie !== "string" || !sessionCookie.trim()) {
+    return {
+      success: false,
+      code: "INVALID_TOKEN",
+      message: "Missing or invalid Firebase session cookie.",
+    };
+  }
+
+  try {
+    const { auth } = getFirebaseAdmin();
+    const decoded = await auth.verifySessionCookie(sessionCookie.trim(), checkRevoked);
+
+    return {
+      success: true,
+      token: {
+        uid: decoded.uid,
+        email: (decoded.email || "").toLowerCase(),
+        emailVerified: Boolean(decoded.email_verified),
+        raw: decoded,
+      },
+    };
+  } catch (error: any) {
+    const errorCode = error?.code || "";
+    const errorMessage = error?.message || String(error);
+
+    if (errorCode === "auth/session-cookie-expired") {
+      return {
+        success: false,
+        code: "TOKEN_EXPIRED",
+        message: "Your session cookie has expired. Please sign in again.",
+      };
+    }
+    if (errorCode === "auth/session-cookie-revoked") {
+      return {
+        success: false,
+        code: "TOKEN_REVOKED",
+        message: "Your session cookie was revoked. Please sign in again.",
+      };
+    }
+    if (errorMessage.includes("Firebase Admin is not configured")) {
+      return {
+        success: false,
+        code: "CONFIG_ERROR",
+        message: "Firebase Admin is not configured on the server.",
+      };
+    }
+
+    return {
+      success: false,
+      code: "INVALID_TOKEN",
+      message: "Invalid session cookie. Please sign in again.",
+    };
+  }
+}
+
+/**
  * Finds a Firebase user by email address.
  */
 export async function getFirebaseUserByEmail(email: string): Promise<UserRecord | null> {

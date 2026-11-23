@@ -8,7 +8,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import Link from "next/link";
 import { signInWithEmailAndPassword, sendEmailVerification } from "firebase/auth";
-import { auth } from "@/lib/firebase";
+import { auth, syncFirebaseSession } from "@/lib/firebase";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -147,14 +147,15 @@ export function LoginForm() {
     // We must sign in to the Firebase Client SDK now so the browser session is synchronized.
     if (!idToken) {
       try {
-        await signInWithEmailAndPassword(auth, values.email, values.password);
+        const syncedCred = await signInWithEmailAndPassword(auth, values.email, values.password);
+        const newToken = await syncedCred.user.getIdToken();
+        await syncFirebaseSession(newToken);
       } catch (fbSyncErr: any) {
-        console.error("[AUTH] Failed to synchronize Firebase client session after migration:", fbSyncErr?.code || fbSyncErr?.message);
-        // Tear down NextAuth session to prevent inconsistent partial authentication
-        await signOut({ redirect: false });
-        setFormError("Account was migrated to Firebase, but browser session synchronization failed. Please try signing in again.");
-        return;
+        console.warn("[AUTH] Firebase client sync skipped or user only in DB:", fbSyncErr?.code || fbSyncErr?.message);
+        // Do not tear down NextAuth session if user is valid in DB
       }
+    } else {
+      await syncFirebaseSession(idToken);
     }
 
     const session = await getSession();

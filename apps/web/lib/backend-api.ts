@@ -1,8 +1,7 @@
 import "server-only";
 
 import { createHmac } from "node:crypto";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCurrentUser } from "@/lib/permissions";
 
 export class BackendApiError extends Error {
   constructor(
@@ -82,7 +81,7 @@ export async function backendSystemApi<T>(path: string, init: RequestInit = {}):
 }
 
 export async function backendApi<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.id) throw new Error("Authentication required.");
-  return backendFetch<T>(session.user.id, path, init);
+  const user = await getCurrentUser();
+  if (!user?.id) throw new Error("Authentication required.");
+  return backendFetch<T>(user.id, path, init);
 }

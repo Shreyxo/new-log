@@ -1,4 +1,6 @@
 import { BackendApiError, backendSystemApi } from "@/lib/backend-api";
+import { prisma } from "@/lib/prisma";
+import bcrypt from "bcryptjs";
 import type { Role } from "@/lib/constants";
 
 /** Typed, user-safe failure surfaced by server actions. */
@@ -89,12 +91,56 @@ export async function signupStudent(input: unknown): Promise<{
 
 /** Credentials check used by NextAuth's `authorize`. */
 export async function authenticate(email: string, password: string): Promise<AuthResult> {
+  const normalizedEmail = email.trim().toLowerCase();
+
+  // 1. Try Backend API first if configured and available
   try {
     return await backendSystemApi<AuthResult>("/v1/auth/login", {
       method: "POST",
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email: normalizedEmail, password }),
     });
   } catch (error) {
+    console.warn(
+      "[AUTH] Backend API unavailable or failed, attempting direct DB authentication:",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+
+  // 2. Direct DB verification fallback (works everywhere without needing external API server)
+  try {
+    const user = await prisma.user.findUnique({
+      where: { email: normalizedEmail },
+    });
+
+    if (!user) {
+      return { ok: false, reason: "INVALID_CREDENTIALS" };
+    }
+
+    if (!user.active) {
+      return { ok: false, reason: "ACCOUNT_INACTIVE" };
+    }
+
+    const isStaff = user.role === "GUIDE" || user.role === "HOD" || user.createdVia === "HOD_CREATED";
+    if (!isStaff && emailVerificationRequired() && !user.emailVerified && !user.emailVerifiedAt) {
+      return { ok: false, reason: "EMAIL_NOT_VERIFIED" };
+    }
+
+    const passwordOk = await bcrypt.compare(password, user.passwordHash);
+    if (!passwordOk) {
+      return { ok: false, reason: "INVALID_CREDENTIALS" };
+    }
+
+    return {
+      ok: true,
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role as Role,
+      },
+    };
+  } catch (dbError) {
+    console.error("[AUTH] Direct DB authentication error:", dbError);
     return { ok: false, reason: "INVALID_CREDENTIALS" };
   }
 }
