@@ -160,9 +160,10 @@ export function LoginForm() {
 
     const session = await getSession();
     const next = searchParams.get("next");
-    const destination = next || homeForRole(session?.user?.role);
-    router.push(destination);
-    router.refresh();
+    const roleDestination = session?.user?.role ? homeForRole(session.user.role) : "/";
+    const destination = next || (roleDestination === "/login" ? "/" : roleDestination);
+
+    window.location.href = destination;
   }
 
   return (

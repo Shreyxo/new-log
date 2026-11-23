@@ -53,7 +53,7 @@ export async function syncFirebaseSession(idToken: string): Promise<boolean> {
 
   activeSyncPromise = (async () => {
     try {
-      const res = await fetch("/api/auth/session", {
+      const res = await fetch("/api/auth/firebase-session", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -85,7 +85,7 @@ export async function clearFirebaseSession(): Promise<boolean> {
   isSigningOut = true;
   lastSyncedIdToken = null;
   try {
-    const res = await fetch("/api/auth/session", {
+    const res = await fetch("/api/auth/firebase-session", {
       method: "DELETE",
     });
     return res.ok;
