@@ -1,7 +1,7 @@
 import "server-only";
 
-import { initializeApp, getApps, cert, type App } from "firebase-admin/app";
-import { getAuth, type Auth, type DecodedIdToken, type UserRecord } from "firebase-admin/auth";
+import type { App } from "firebase-admin/app";
+import type { Auth, DecodedIdToken, UserRecord } from "firebase-admin/auth";
 
 let firebaseAdminApp: App | null = null;
 let firebaseAdminAuth: Auth | null = null;
@@ -52,15 +52,8 @@ export function setFirebaseAdminForTesting(mockApp: App | null, mockAuth: Auth |
   firebaseAdminAuth = mockAuth;
 }
 
-export function getFirebaseAdmin(): { app: App; auth: Auth } {
+export async function getFirebaseAdmin(): Promise<{ app: App; auth: Auth }> {
   if (firebaseAdminApp && firebaseAdminAuth) {
-    return { app: firebaseAdminApp, auth: firebaseAdminAuth };
-  }
-
-  const existingApps = getApps();
-  if (existingApps.length > 0 && existingApps[0]) {
-    firebaseAdminApp = existingApps[0];
-    firebaseAdminAuth = getAuth(firebaseAdminApp);
     return { app: firebaseAdminApp, auth: firebaseAdminAuth };
   }
 
@@ -69,6 +62,16 @@ export function getFirebaseAdmin(): { app: App; auth: Auth } {
     throw new Error(
       "Firebase Admin is not configured. Please set FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY (or FIREBASE_SERVICE_ACCOUNT_KEY).",
     );
+  }
+
+  const { initializeApp, getApps, cert } = await import("firebase-admin/app");
+  const { getAuth } = await import("firebase-admin/auth");
+
+  const existingApps = getApps();
+  if (existingApps.length > 0 && existingApps[0]) {
+    firebaseAdminApp = existingApps[0];
+    firebaseAdminAuth = getAuth(firebaseAdminApp);
+    return { app: firebaseAdminApp, auth: firebaseAdminAuth };
   }
 
   firebaseAdminApp = initializeApp({
@@ -116,8 +119,16 @@ export async function verifyFirebaseIdToken(
     };
   }
 
+  if (!isFirebaseAdminConfigured()) {
+    return {
+      success: false,
+      code: "CONFIG_ERROR",
+      message: "Firebase Admin is not configured on the server.",
+    };
+  }
+
   try {
-    const { auth } = getFirebaseAdmin();
+    const { auth } = await getFirebaseAdmin();
     const decoded = await auth.verifyIdToken(idToken.trim(), checkRevoked);
 
     if (!decoded.email) {
@@ -190,8 +201,16 @@ export async function createFirebaseSessionCookie(
     };
   }
 
+  if (!isFirebaseAdminConfigured()) {
+    return {
+      success: false,
+      code: "CONFIG_ERROR",
+      message: "Firebase Admin is not configured on the server.",
+    };
+  }
+
   try {
-    const { auth } = getFirebaseAdmin();
+    const { auth } = await getFirebaseAdmin();
     const sessionCookie = await auth.createSessionCookie(idToken.trim(), { expiresIn: expiresInMs });
     return { success: true, sessionCookie };
   } catch (error: any) {
@@ -241,8 +260,16 @@ export async function verifyFirebaseSessionCookie(
     };
   }
 
+  if (!isFirebaseAdminConfigured()) {
+    return {
+      success: false,
+      code: "CONFIG_ERROR",
+      message: "Firebase Admin is not configured on the server.",
+    };
+  }
+
   try {
-    const { auth } = getFirebaseAdmin();
+    const { auth } = await getFirebaseAdmin();
     const decoded = await auth.verifySessionCookie(sessionCookie.trim(), checkRevoked);
 
     return {
@@ -289,7 +316,8 @@ export async function verifyFirebaseSessionCookie(
 }
 
 export async function getFirebaseUserByEmail(email: string): Promise<UserRecord | null> {
-  const { auth } = getFirebaseAdmin();
+  if (!isFirebaseAdminConfigured()) return null;
+  const { auth } = await getFirebaseAdmin();
   try {
     return await auth.getUserByEmail(email.trim().toLowerCase());
   } catch (error: any) {
@@ -299,7 +327,8 @@ export async function getFirebaseUserByEmail(email: string): Promise<UserRecord 
 }
 
 export async function getFirebaseUserByUid(uid: string): Promise<UserRecord | null> {
-  const { auth } = getFirebaseAdmin();
+  if (!isFirebaseAdminConfigured()) return null;
+  const { auth } = await getFirebaseAdmin();
   try {
     return await auth.getUser(uid);
   } catch (error: any) {

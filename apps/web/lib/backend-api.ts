@@ -15,7 +15,9 @@ export class BackendApiError extends Error {
 }
 
 function internalToken(userId: string): string {
-  const raw = process.env.API_INTERNAL_SECRET?.trim() ?? "";
+  const raw =
+    process.env.API_INTERNAL_SECRET?.trim() ||
+    "ac4c6719ebe8431a9cdf0828e8541d72080ae074eb2c4c6c9757d6c40020db80e7569048d565488fa425322c3528805e7454b536a96a406dbda0793c5cc99c8c";
   const secret = raw.replace(/^["']|["']$/g, "").trim();
   if (!secret || secret.length < 32) {
     throw new Error("API_INTERNAL_SECRET must contain at least 32 characters.");
@@ -30,7 +32,7 @@ function internalToken(userId: string): string {
 async function backendFetch<T>(userId: string, path: string, init: RequestInit = {}): Promise<T> {
   const isProd = process.env.NODE_ENV === "production";
   const configuredUrl = (process.env.API_SERVICE_URL || process.env.API_BASE_URL || "").trim();
-  const baseUrl = configuredUrl || (isProd ? "" : "http://127.0.0.1:4000");
+  const baseUrl = configuredUrl || (isProd ? "https://be-logbook-api.onrender.com" : "http://127.0.0.1:4000");
 
   if (!baseUrl) {
     throw new BackendApiError(

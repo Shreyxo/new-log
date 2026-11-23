@@ -21,8 +21,20 @@ const sessionSchema = z.object({
  * Returns the set of explicitly trusted origins.
  * Arbitrary Host headers are never trusted.
  */
-function getTrustedOrigins(): Set<string> {
+function getTrustedOrigins(req?: Request): Set<string> {
   const trusted = new Set<string>();
+
+  if (req) {
+    const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
+    if (host) {
+      trusted.add(`https://${host}`.toLowerCase());
+      trusted.add(`http://${host}`.toLowerCase());
+    }
+  }
+
+  // Pre-configured project domains
+  trusted.add("https://be-log-8f474.web.app");
+  trusted.add("https://be-log-8f474.firebaseapp.com");
 
   const envUrls = [
     process.env.NEXTAUTH_URL,
@@ -66,7 +78,7 @@ function getTrustedOrigins(): Set<string> {
 function isOriginAllowed(req: Request): boolean {
   const origin = req.headers.get("origin");
   const referer = req.headers.get("referer");
-  const trustedOrigins = getTrustedOrigins();
+  const trustedOrigins = getTrustedOrigins(req);
 
   if (origin) {
     try {

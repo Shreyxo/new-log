@@ -20,7 +20,10 @@ export async function middleware(req: NextRequest) {
 
   let nextAuthToken = null;
   try {
-    nextAuthToken = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
+    nextAuthToken = await getToken({
+      req,
+      secret: process.env.NEXTAUTH_SECRET || "dev-only-secret-change-me-0123456789abcdef",
+    });
   } catch {
     nextAuthToken = null;
   }

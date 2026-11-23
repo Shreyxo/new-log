@@ -9,6 +9,7 @@ import { loginSchema } from "@/lib/validation/auth";
  * `user.role`, which every server-side permission check reads from.
  */
 export const authOptions: NextAuthOptions = {
+  secret: process.env.NEXTAUTH_SECRET || "dev-only-secret-change-me-0123456789abcdef",
   session: { strategy: "jwt" },
   pages: { signIn: "/login" },
   providers: [

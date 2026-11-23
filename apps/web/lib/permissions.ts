@@ -26,20 +26,28 @@ export type GroupLike = {
 };
 
 export async function getCurrentUser(): Promise<CurrentUser | null> {
-  const session = await getServerSession(authOptions);
-  const user = session?.user;
-  if (user?.id && isRole(user.role)) {
-    return {
-      id: user.id,
-      name: user.name ?? "",
-      email: user.email ?? "",
-      role: user.role,
-    };
+  try {
+    const session = await getServerSession(authOptions);
+    const user = session?.user;
+    if (user?.id && isRole(user.role)) {
+      return {
+        id: user.id,
+        name: user.name ?? "",
+        email: user.email ?? "",
+        role: user.role,
+      };
+    }
+  } catch (err) {
+    console.warn("[AUTH] getServerSession error:", err);
   }
 
   // Fallback to Firebase session cookie
-  const fbUser = await getFirebaseSessionUser();
-  if (fbUser) return fbUser;
+  try {
+    const fbUser = await getFirebaseSessionUser();
+    if (fbUser) return fbUser;
+  } catch (err) {
+    console.warn("[AUTH] getFirebaseSessionUser error:", err);
+  }
 
   // Development / test bypass when authentication is disabled
   if (process.env.DISABLE_AUTH === "true") {
