@@ -4,6 +4,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ResetPasswordForm } from "@/components/auth/reset-password-form";
 
+export const dynamic = "force-dynamic";
 export const metadata = { title: "Reset password — Digital BE Log Book" };
 
 export default function ResetPasswordPage({

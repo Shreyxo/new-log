@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ForgotPasswordForm } from "@/components/auth/forgot-password-form";
 
+export const dynamic = "force-dynamic";
 export const metadata = { title: "Forgot password — Digital BE Log Book" };
 
 export default function ForgotPasswordPage() {

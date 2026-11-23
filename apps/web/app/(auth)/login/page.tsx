@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { LoginForm } from "@/components/auth/login-form";
 
+export const dynamic = "force-dynamic";
 export const metadata = { title: "Sign in — Digital BE Log Book" };
 
 export default function LoginPage() {

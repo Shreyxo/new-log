@@ -3,6 +3,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { SignupForm } from "@/components/auth/signup-form";
 import { emailVerificationRequired } from "@/lib/services/auth";
 
+export const dynamic = "force-dynamic";
 export const metadata = { title: "Student sign up — Digital BE Log Book" };
 
 export default function SignupPage() {
