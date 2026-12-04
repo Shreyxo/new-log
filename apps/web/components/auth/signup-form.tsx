@@ -9,7 +9,6 @@ import { signIn, signOut, getSession } from "next-auth/react";
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
-  sendEmailVerification,
   deleteUser,
   reload,
   signOut as firebaseSignOut,
@@ -17,8 +16,8 @@ import {
 import {
   auth,
   clearFirebaseSession,
-  getActionCodeSettings,
   mapFirebaseAuthError,
+  sendFirebaseVerificationEmail,
   syncFirebaseSession,
 } from "@/lib/firebase";
 import { Button } from "@/components/ui/button";
@@ -78,13 +77,11 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
     setResendDevUrl(null);
 
     try {
-      if (auth.currentUser && auth.currentUser.email?.toLowerCase() === registeredEmail.toLowerCase()) {
-        await sendEmailVerification(auth.currentUser, getActionCodeSettings("/verify-email"));
-        setResendStatus("A new verification email has been sent. Please check your inbox.");
-        startCooldown(60);
-        setIsResending(false);
-        return;
-      }
+      await sendFirebaseVerificationEmail(auth.currentUser, "signup_resend", registeredEmail);
+      setResendStatus("A new verification email has been sent. Please check your inbox.");
+      startCooldown(60);
+      setIsResending(false);
+      return;
     } catch (fbResendErr) {
       const code =
         typeof fbResendErr === "object" && fbResendErr !== null && "code" in fbResendErr
@@ -96,7 +93,6 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
         setIsResending(false);
         return;
       }
-      console.warn("[AUTH] Client sendEmailVerification failed, falling back to server action:", fbResendErr);
     }
 
     const result = await resendVerificationAction({ email: registeredEmail });
@@ -205,9 +201,9 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
     // 2. Send Firebase email verification when required and not yet verified
     if (verificationRequired && (!isRecoveredAccount || !userCredential.user.emailVerified)) {
       try {
-        await sendEmailVerification(userCredential.user, getActionCodeSettings("/verify-email"));
-      } catch (emailErr) {
-        console.warn("[AUTH] Firebase sendEmailVerification error:", emailErr);
+        await sendFirebaseVerificationEmail(userCredential.user, "signup_initial");
+      } catch {
+        // Logged in sendFirebaseVerificationEmail; do not abort DB registration on verification mail error
       }
     }
 

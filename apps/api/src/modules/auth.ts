@@ -729,11 +729,15 @@ export async function resendFirebaseVerificationEmail(input: unknown): Promise<{
   });
 
   if (isFirebaseAdminConfigured()) {
+    let stage: "firebase_admin_generate_link" | "backend_send_email" = "firebase_admin_generate_link";
     try {
-      const { auth } = getFirebaseAdmin();
+      const { app, auth } = getFirebaseAdmin();
       const verificationUrl = await auth.generateEmailVerificationLink(normalizedEmail);
-      console.info(`[AUTH] Generated Firebase verification link for ${normalizedEmail}`);
+      console.info(
+        `[AUTH] Generated Firebase verification link for project=${app.options?.projectId ?? "unknown"}`,
+      );
 
+      stage = "backend_send_email";
       const mailContent = buildVerificationEmail({ name: user.name, verificationUrl });
       await sendEmail({
         to: user.email,
@@ -752,7 +756,14 @@ export async function resendFirebaseVerificationEmail(input: unknown): Promise<{
       // Rollback reservation if delivery failed so user is not locked out
       await prisma.auditLog.delete({ where: { id: reservation.id } }).catch(() => {});
       if (err instanceof AuthError) throw err;
-      console.error(`[AUTH] Failed to send Firebase verification email:`, err);
+      const errObj = err as { code?: unknown; message?: unknown };
+      console.error("[FIREBASE_ADMIN_EMAIL_VERIFICATION]", {
+        stage,
+        code: typeof errObj?.code === "string" ? errObj.code : undefined,
+        message: err instanceof Error ? err.message : String(err),
+        projectId: process.env.FIREBASE_PROJECT_ID?.trim() ?? null,
+        emailProvider: process.env.EMAIL_PROVIDER?.trim() ?? "auto",
+      });
       throw new AuthError(
         "EMAIL_FAILED",
         getEmailDeliveryErrorMessage(err),

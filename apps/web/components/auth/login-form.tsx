@@ -9,15 +9,14 @@ import { z } from "zod";
 import Link from "next/link";
 import {
   signInWithEmailAndPassword,
-  sendEmailVerification,
   reload,
   signOut as firebaseSignOut,
 } from "firebase/auth";
 import {
   auth,
   clearFirebaseSession,
-  getActionCodeSettings,
   mapFirebaseAuthError,
+  sendFirebaseVerificationEmail,
   syncFirebaseSession,
 } from "@/lib/firebase";
 import { Button } from "@/components/ui/button";
@@ -142,13 +141,11 @@ export function LoginForm() {
     setResendDevUrl(null);
 
     try {
-      if (auth.currentUser && auth.currentUser.email?.toLowerCase() === email.toLowerCase()) {
-        await sendEmailVerification(auth.currentUser, getActionCodeSettings("/verify-email"));
-        setResendStatus("Verification email sent! Check your inbox.");
-        startCooldown(60);
-        setIsResending(false);
-        return;
-      }
+      await sendFirebaseVerificationEmail(auth.currentUser, "login_resend", email);
+      setResendStatus("Verification email sent! Check your inbox.");
+      startCooldown(60);
+      setIsResending(false);
+      return;
     } catch (fbResendErr: unknown) {
       const code =
         typeof fbResendErr === "object" && fbResendErr !== null && "code" in fbResendErr
@@ -160,7 +157,6 @@ export function LoginForm() {
         setIsResending(false);
         return;
       }
-      console.warn("Client sendEmailVerification failed, falling back to server action:", fbResendErr);
     }
 
     const result = await resendVerificationAction({ email });

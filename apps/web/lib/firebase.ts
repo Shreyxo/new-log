@@ -1,5 +1,5 @@
-import { initializeApp, getApps, getApp, type FirebaseApp } from "firebase/app";
-import { getAuth, onIdTokenChanged, type ActionCodeSettings, type Auth, type User } from "firebase/auth";
+import { FirebaseError, initializeApp, getApps, getApp, type FirebaseApp } from "firebase/app";
+import { getAuth, onIdTokenChanged, sendEmailVerification, type ActionCodeSettings, type Auth, type User } from "firebase/auth";
 
 export type FirebaseClientConfig = {
   apiKey: string;
@@ -197,6 +197,76 @@ export function getActionCodeSettings(
     url: `${window.location.origin}${path}`,
     handleCodeInApp: false,
   };
+}
+
+/**
+ * Calls Firebase Client SDK `sendEmailVerification` and logs structured, secret-free
+ * diagnostics if Firebase rejects or skips verification delivery.
+ */
+export async function sendFirebaseVerificationEmail(
+  user: User | null | undefined,
+  stage: "signup_initial" | "signup_resend" | "login_resend" | "verify_email_resend",
+  expectedEmail?: string,
+): Promise<void> {
+  const firebaseAuth = getFirebaseAuth();
+  const projectId = firebaseAuth.app.options.projectId ?? null;
+  const authDomain = firebaseAuth.app.options.authDomain ?? null;
+  const origin = typeof window !== "undefined" ? window.location.origin : null;
+
+  if (!user) {
+    console.warn("[FIREBASE_EMAIL_VERIFICATION]", {
+      stage,
+      reason: "NO_ACTIVE_FIREBASE_USER",
+      projectId,
+      authDomain,
+      origin,
+      hasCurrentUser: Boolean(firebaseAuth.currentUser),
+      emailVerified: firebaseAuth.currentUser?.emailVerified ?? null,
+    });
+    throw new Error("No active Firebase user in browser session.");
+  }
+
+  if (expectedEmail && user.email?.toLowerCase() !== expectedEmail.trim().toLowerCase()) {
+    console.warn("[FIREBASE_EMAIL_VERIFICATION]", {
+      stage,
+      reason: "EMAIL_MISMATCH",
+      projectId,
+      authDomain,
+      origin,
+      hasCurrentUser: Boolean(firebaseAuth.currentUser),
+      emailVerified: user.emailVerified ?? null,
+    });
+    throw new Error("Active Firebase session does not match requested email.");
+  }
+
+  try {
+    await sendEmailVerification(user, getActionCodeSettings("/verify-email"));
+  } catch (error: unknown) {
+    if (error instanceof FirebaseError) {
+      console.error("[FIREBASE_EMAIL_VERIFICATION]", {
+        stage,
+        code: error.code,
+        message: error.message,
+        projectId,
+        authDomain,
+        origin,
+        hasCurrentUser: Boolean(firebaseAuth.currentUser),
+        emailVerified: firebaseAuth.currentUser?.emailVerified ?? user.emailVerified ?? null,
+      });
+    } else {
+      console.error("[FIREBASE_EMAIL_VERIFICATION]", {
+        stage,
+        errorType: error instanceof Error ? error.name : "UnknownError",
+        message: error instanceof Error ? error.message : String(error),
+        projectId,
+        authDomain,
+        origin,
+        hasCurrentUser: Boolean(firebaseAuth.currentUser),
+        emailVerified: firebaseAuth.currentUser?.emailVerified ?? user.emailVerified ?? null,
+      });
+    }
+    throw error;
+  }
 }
 
 const FIREBASE_ERROR_MESSAGES: Record<string, string> = {

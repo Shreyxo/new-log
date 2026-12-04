@@ -8,15 +8,14 @@ import {
   checkActionCode,
   onAuthStateChanged,
   reload,
-  sendEmailVerification,
   signOut as firebaseSignOut,
   type User,
 } from "firebase/auth";
 import {
   auth,
   clearFirebaseSession,
-  getActionCodeSettings,
   mapFirebaseAuthError,
+  sendFirebaseVerificationEmail,
   syncFirebaseSession,
 } from "@/lib/firebase";
 import { Button } from "@/components/ui/button";
@@ -215,13 +214,11 @@ export function VerifyEmailView({
     // 1. Try Firebase client sendEmailVerification if user is signed in in this browser
     try {
       const user = auth.currentUser || (await waitForAuthUser());
-      if (user && user.email?.toLowerCase() === targetEmail.toLowerCase()) {
-        await sendEmailVerification(user, getActionCodeSettings("/verify-email"));
-        setResendStatus("A new verification link has been sent. Please check your inbox.");
-        startCooldown(60);
-        setIsResending(false);
-        return;
-      }
+      await sendFirebaseVerificationEmail(user, "verify_email_resend", targetEmail);
+      setResendStatus("A new verification link has been sent. Please check your inbox.");
+      startCooldown(60);
+      setIsResending(false);
+      return;
     } catch (fbResendErr: unknown) {
       const code =
         typeof fbResendErr === "object" && fbResendErr !== null && "code" in fbResendErr
@@ -233,7 +230,6 @@ export function VerifyEmailView({
         setIsResending(false);
         return;
       }
-      console.warn("[AUTH] Client sendEmailVerification failed, falling back to server action:", fbResendErr);
     }
 
     // 2. Fallback to server action
