@@ -8,6 +8,7 @@ import { hashPassword } from "../apps/api/src/password";
 import { SCHEDULE_SEED } from "./seed-data/schedule";
 import { ACTIVITY_SEED } from "./seed-data/activity";
 import { REVIEW_SEED } from "./seed-data/reviews";
+import { resolveSeedConfig } from "./seed-config";
 
 try {
   loadEnvFile(".env");
@@ -15,43 +16,47 @@ try {
   if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 }
 
-const prisma = new PrismaClient();
-
-const HOD_CONFIG = {
-  name: "Dr.Rama Gaikwad",
-  email: "rama.gaikwad@abmspcoerpune.org",
-  password: process.env.SEED_HOD_PASSWORD || "hod@apcoer12",
-  mobile: "9000000001",
-};
+const seedConfig = resolveSeedConfig(process.env, process.argv.slice(2));
+const prisma = new PrismaClient({
+  datasourceUrl: seedConfig.databaseUrl,
+});
 
 async function main() {
-  console.log("Starting seed script...");
-  const passwordHash = await hashPassword(HOD_CONFIG.password);
-  console.log("Password hashed. Upserting HOD...");
-  const now = new Date();
+  console.log(
+    `[seed] Starting idempotent seed (env=${seedConfig.environment} ref=${seedConfig.projectRef ?? "custom"})`,
+  );
 
-  await prisma.user.upsert({
-    where: { email: HOD_CONFIG.email },
-    update: {
-      name: HOD_CONFIG.name,
-      role: "HOD",
-      mobile: HOD_CONFIG.mobile,
-      passwordHash,
-      active: true,
-      emailVerifiedAt: now,
-    },
-    create: {
-      name: HOD_CONFIG.name,
-      email: HOD_CONFIG.email,
-      role: "HOD",
-      mobile: HOD_CONFIG.mobile,
-      passwordHash,
-      emailVerifiedAt: now,
-      createdVia: "HOD_CREATED",
-      active: true,
-    },
-  });
-  console.log(`HOD upserted: ${HOD_CONFIG.email}`);
+  if (seedConfig.hod) {
+    const passwordHash = await hashPassword(seedConfig.hod.password);
+    const now = new Date();
+
+    await prisma.user.upsert({
+      where: { email: seedConfig.hod.email },
+      update: {
+        name: seedConfig.hod.name,
+        role: "HOD",
+        mobile: seedConfig.hod.mobile,
+        passwordHash,
+        active: true,
+        emailVerified: true,
+        emailVerifiedAt: now,
+      },
+      create: {
+        name: seedConfig.hod.name,
+        email: seedConfig.hod.email,
+        role: "HOD",
+        mobile: seedConfig.hod.mobile,
+        passwordHash,
+        emailVerified: true,
+        emailVerifiedAt: now,
+        createdVia: "HOD_CREATED",
+        active: true,
+      },
+    });
+    console.log(`[seed] HOD upserted: ${seedConfig.hod.email}`);
+  } else {
+    console.log("[seed] Skipping HOD account creation (SEED_SKIP_HOD=true).");
+  }
 
   // ------------------------------------------------------------------ schedule
   for (const row of SCHEDULE_SEED) {
@@ -94,7 +99,9 @@ async function main() {
     }
   }
 
-  console.log(`Seeding complete. HOD: ${HOD_CONFIG.email}`);
+  console.log(
+    `[seed] Seeding complete (env=${seedConfig.environment} ref=${seedConfig.projectRef ?? "custom"}${seedConfig.hod ? ` hod=${seedConfig.hod.email}` : ""})`,
+  );
 }
 
 main()

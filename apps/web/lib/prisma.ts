@@ -14,6 +14,20 @@ export function getDatabaseUrl(): string {
 }
 
 /**
+ * Validates and returns DIRECT_URL for direct/migration connections without any
+ * hardcoded fallback.
+ */
+export function getDirectUrl(): string {
+  const url = process.env.DIRECT_URL?.trim();
+  if (!url) {
+    throw new Error(
+      "Missing DIRECT_URL environment variable. Configure an explicit direct PostgreSQL connection string for Prisma migrations.",
+    );
+  }
+  return url;
+}
+
+/**
  * Prisma singleton. Next.js hot-reloads modules in development, which would
  * otherwise open a new pool on every reload. Instantiation is deferred until
  * first use so static build analysis does not fail before runtime env injection.

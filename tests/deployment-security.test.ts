@@ -29,13 +29,33 @@ import {
   verifyFirebaseIdToken as verifyApiFirebaseIdToken,
 } from "../apps/api/src/firebase-admin";
 import { getCurrentUser } from "@/lib/permissions";
-import { getDatabaseUrl, getPrismaClient } from "@/lib/prisma";
+import { signupStudentFirebase, AuthError } from "@/lib/services/auth";
+import { getDatabaseUrl, getDirectUrl, getPrismaClient } from "@/lib/prisma";
+import {
+  getSupabasePdfBucket,
+  getSupabaseStorageConfig,
+  getSupabaseUploadBucket,
+} from "@/lib/upload";
 import { rateLimit, resetRateLimits } from "@/lib/rate-limit";
 import { middleware } from "@/middleware";
+import {
+  getApiDatabaseUrl,
+  getApiDirectUrl,
+  getApiPrismaClient,
+} from "../apps/api/src/db";
+import {
+  getSupabaseStorageConfig as getApiStorageConfig,
+  uploadToSupabaseStorage,
+} from "../apps/api/src/storage";
+import { resolveSeedConfig } from "../prisma/seed-config";
 import {
   assertSafeMigrationTarget,
   runMigrateDeploy,
 } from "../scripts/migrate-deploy.js";
+import {
+  validateStagingEnvFiles,
+  validateStagingEnvMaps,
+} from "../scripts/validate-staging-env.js";
 import { DELETE as deleteFirebaseSession } from "@/app/api/auth/firebase-session/route";
 
 const originalEnv = { ...process.env };
@@ -69,10 +89,15 @@ describe("Deployment & Authentication Security Remediation", () => {
     setApiFirebaseAdminForTesting(null, null);
   });
 
-  it("throws a clear error when DATABASE_URL is missing and never falls back to production", () => {
+  it("throws a clear error when DATABASE_URL or DIRECT_URL is missing in web or API modules", () => {
     delete process.env.DATABASE_URL;
+    delete process.env.DIRECT_URL;
     expect(() => getDatabaseUrl()).toThrow(/Missing DATABASE_URL/i);
     expect(() => getPrismaClient()).toThrow(/Missing DATABASE_URL/i);
+    expect(() => getDirectUrl()).toThrow(/Missing DIRECT_URL/i);
+    expect(() => getApiDatabaseUrl()).toThrow(/Missing DATABASE_URL/i);
+    expect(() => getApiDirectUrl()).toThrow(/Missing DIRECT_URL/i);
+    expect(() => getApiPrismaClient()).toThrow(/Missing DATABASE_URL/i);
   });
 
   it("throws API_NOT_CONFIGURED when backend URL is missing and never falls back to production Render", async () => {
@@ -299,16 +324,42 @@ describe("Deployment & Authentication Security Remediation", () => {
     expect(errRes.unavailable).toBe(true);
   });
 
-  it("rejects staging migrations targeting production DB and fails non-zero on genuine migration errors", async () => {
+  it("rejects unsafe staging migrations, requires DATABASE_URL/DIRECT_URL/ref, and fails non-zero on genuine errors", async () => {
     const prodDb = "postgresql://postgres.prodref:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres";
+    const prodDirect = "postgresql://postgres.prodref:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres";
     const stagingDb = "postgresql://postgres.stageref:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres";
+    const stagingDirect = "postgresql://postgres.stageref:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres";
 
-    // Reject staging migration pointing to production DB
+    // Missing DATABASE_URL -> rejected
+    expect(() =>
+      assertSafeMigrationTarget({ DEPLOY_ENV: "staging", DIRECT_URL: stagingDirect, STAGING_SUPABASE_REF: "stageref" }, []),
+    ).toThrow(/Missing DATABASE_URL/i);
+
+    // Missing DIRECT_URL -> rejected
+    expect(() =>
+      assertSafeMigrationTarget({ DEPLOY_ENV: "staging", DATABASE_URL: stagingDb, STAGING_SUPABASE_REF: "stageref" }, []),
+    ).toThrow(/Missing DIRECT_URL/i);
+
+    // Mismatched DATABASE_URL and DIRECT_URL project refs -> rejected
+    expect(() =>
+      assertSafeMigrationTarget(
+        {
+          DEPLOY_ENV: "staging",
+          DATABASE_URL: stagingDb,
+          DIRECT_URL: prodDirect,
+          STAGING_SUPABASE_REF: "stageref",
+        },
+        [],
+      ),
+    ).toThrow(/different Supabase projects/i);
+
+    // Production URL supplied as staging -> rejected
     expect(() =>
       assertSafeMigrationTarget(
         {
           DEPLOY_ENV: "staging",
           DATABASE_URL: prodDb,
+          DIRECT_URL: prodDirect,
           PRODUCTION_DATABASE_URL: prodDb,
           STAGING_SUPABASE_REF: "stageref",
         },
@@ -316,28 +367,51 @@ describe("Deployment & Authentication Security Remediation", () => {
       ),
     ).toThrow(/matches the production database/i);
 
-    // Reject staging migration without explicit staging target guard
+    // Production ref supplied as STAGING_SUPABASE_REF -> rejected
     expect(() =>
-      assertSafeMigrationTarget({ DEPLOY_ENV: "staging", DATABASE_URL: stagingDb }, []),
-    ).toThrow(/explicit target guard/i);
+      assertSafeMigrationTarget(
+        {
+          DEPLOY_ENV: "staging",
+          DATABASE_URL: stagingDb,
+          DIRECT_URL: stagingDirect,
+          STAGING_SUPABASE_REF: "prodref",
+          PRODUCTION_SUPABASE_REF: "prodref",
+        },
+        [],
+      ),
+    ).toThrow(/PRODUCTION_SUPABASE_REF/i);
 
-    // Accept valid staging migration with matching ref
+    // Missing staging project reference -> rejected
+    expect(() =>
+      assertSafeMigrationTarget(
+        { DEPLOY_ENV: "staging", DATABASE_URL: stagingDb, DIRECT_URL: stagingDirect },
+        [],
+      ),
+    ).toThrow(/STAGING_SUPABASE_REF/i);
+
+    // Valid staging target -> accepted with sanitized ref
     const okTarget = assertSafeMigrationTarget(
       {
         DEPLOY_ENV: "staging",
         DATABASE_URL: stagingDb,
-        DIRECT_URL: "postgresql://postgres.stageref:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres",
+        DIRECT_URL: stagingDirect,
         STAGING_SUPABASE_REF: "stageref",
         PRODUCTION_SUPABASE_REF: "prodref",
       },
       ["--staging"],
     );
     expect(okTarget.isStaging).toBe(true);
+    expect(okTarget.environment).toBe("staging");
+    expect(okTarget.projectRef).toBe("stageref");
 
     // Genuine migration failure must reject (and CLI exits non-zero)
     await expect(
       runMigrateDeploy({
-        env: { DATABASE_URL: stagingDb, STAGING_SUPABASE_REF: "stageref" },
+        env: {
+          DATABASE_URL: stagingDb,
+          DIRECT_URL: stagingDirect,
+          STAGING_SUPABASE_REF: "stageref",
+        },
         argv: ["--staging"],
         clearLockFn: async () => {},
         execFn: () => {
@@ -399,5 +473,234 @@ describe("Deployment & Authentication Security Remediation", () => {
     expect((await checkOrigin("http://localhost:3000")).status).toBe(200);
     expect((await checkOrigin("http://127.0.0.1:3000")).status).toBe(200);
     expect((await checkOrigin("https://be-logbook.vercel.app")).status).toBe(403);
+  });
+
+  it("enforces configured Supabase Storage buckets without hardcoded production bucket fallbacks", async () => {
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.SUPABASE_PRIVATE_BUCKET;
+    delete process.env.SUPABASE_PDF_BUCKET;
+    delete process.env.SUPABASE_BUCKET;
+
+    expect(getSupabaseUploadBucket()).toBe("");
+    expect(getSupabasePdfBucket()).toBe("");
+    expect(() => getSupabaseStorageConfig("upload")).toThrow(/Private uploads are not configured/i);
+    expect(() => getSupabaseStorageConfig("pdf")).toThrow(/PDF storage is not configured/i);
+    expect(() => getApiStorageConfig()).toThrow(/Private uploads are not configured/i);
+
+    process.env.SUPABASE_URL = "https://stageref.supabase.co";
+    process.env.SUPABASE_SERVICE_ROLE_KEY = "sb_secret_staging_only";
+    process.env.SUPABASE_PRIVATE_BUCKET = "logbook-private-uploads";
+    process.env.SUPABASE_PDF_BUCKET = "logbook-pdfs";
+
+    expect(getSupabaseStorageConfig("upload")).toEqual({
+      url: "https://stageref.supabase.co",
+      serviceKey: "sb_secret_staging_only",
+      bucket: "logbook-private-uploads",
+    });
+    expect(getSupabaseStorageConfig("pdf")).toEqual({
+      url: "https://stageref.supabase.co",
+      serviceKey: "sb_secret_staging_only",
+      bucket: "logbook-pdfs",
+    });
+    expect(getApiStorageConfig().bucket).toBe("logbook-private-uploads");
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({ message: "Bucket not found" }),
+    } as Response);
+
+    await expect(
+      uploadToSupabaseStorage({
+        objectPath: "group-members/test.png",
+        bytes: Buffer.from("png"),
+        contentType: "image/png",
+        failureLabel: "Photo upload failed.",
+      }),
+    ).rejects.toThrow(/Create it as a private bucket in Supabase Storage/i);
+  });
+
+  it("validates isolated staging seed config and rejects retired passwords or production identities", () => {
+    const stagingDb = "postgresql://postgres.stageref:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres";
+    const stagingDirect = "postgresql://postgres.stageref:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres";
+    const prodDb = "postgresql://postgres.prodref:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres";
+
+    expect(() =>
+      resolveSeedConfig({ DATABASE_URL: stagingDb, DIRECT_URL: stagingDirect }, ["--staging"]),
+    ).toThrow(/STAGING_SUPABASE_REF/i);
+
+    expect(() =>
+      resolveSeedConfig(
+        {
+          DATABASE_URL: prodDb,
+          STAGING_SUPABASE_REF: "stageref",
+          PRODUCTION_SUPABASE_REF: "prodref",
+        },
+        ["--staging"],
+      ),
+    ).toThrow(/PRODUCTION_SUPABASE_REF/i);
+
+    expect(() =>
+      resolveSeedConfig(
+        {
+          DATABASE_URL: stagingDb,
+          DIRECT_URL: stagingDirect,
+          STAGING_SUPABASE_REF: "stageref",
+          SEED_HOD_EMAIL: "rama.gaikwad@abmspcoerpune.org",
+          SEED_HOD_PASSWORD: "StrongStagingPassword123!",
+        },
+        ["--staging"],
+      ),
+    ).toThrow(/dedicated staging test identity/i);
+
+    expect(() =>
+      resolveSeedConfig(
+        {
+          DATABASE_URL: stagingDb,
+          DIRECT_URL: stagingDirect,
+          STAGING_SUPABASE_REF: "stageref",
+          SEED_HOD_EMAIL: "staging-hod@example.edu",
+          SEED_HOD_PASSWORD: ["hod@", "apcoer", "12"].join(""),
+        },
+        ["--staging"],
+      ),
+    ).toThrow(/retired hardcoded default password/i);
+
+    const valid = resolveSeedConfig(
+      {
+        DATABASE_URL: stagingDb,
+        DIRECT_URL: stagingDirect,
+        STAGING_SUPABASE_REF: "stageref",
+        PRODUCTION_SUPABASE_REF: "prodref",
+        SEED_HOD_NAME: "Staging QA HOD",
+        SEED_HOD_EMAIL: "staging-hod@example.edu",
+        SEED_HOD_PASSWORD: "StrongStagingPassword123!",
+      },
+      ["--staging"],
+    );
+    expect(valid.isStaging).toBe(true);
+    expect(valid.projectRef).toBe("stageref");
+    expect(valid.hod?.email).toBe("staging-hod@example.edu");
+  });
+
+  it("validates staging env files for placeholders, leaks, mismatches, and production contamination", () => {
+    // Committed .example templates contain intentional REPLACE_WITH_* placeholders and must fail validation until populated
+    const repoTemplates = validateStagingEnvFiles({
+      renderPath: ".env.staging.render.example",
+      vercelPath: ".env.staging.vercel.example",
+    });
+    expect(repoTemplates.ok).toBe(false);
+    expect(repoTemplates.errors.some((e) => e.includes("Unreplaced placeholder value"))).toBe(true);
+
+    const makeValidMaps = () => ({
+      renderEnv: {
+        NODE_ENV: "production",
+        DEPLOY_ENV: "staging",
+        DATABASE_URL: "postgresql://postgres.stageref:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres?pgbouncer=true",
+        DIRECT_URL: "postgresql://postgres.stageref:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres",
+        STAGING_SUPABASE_REF: "stageref",
+        PRODUCTION_SUPABASE_REF: "prodref",
+        API_INTERNAL_SECRET: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6",
+        API_ALLOWED_ORIGINS: "https://be-logbook-staging.vercel.app",
+        WEB_URL: "https://be-logbook-staging.vercel.app",
+        FIREBASE_PROJECT_ID: "be-log-staging",
+        FIREBASE_CLIENT_EMAIL: "firebase-adminsdk@be-log-staging.iam.gserviceaccount.com",
+        FIREBASE_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----\\n",
+        UPLOAD_PROVIDER: "supabase",
+        SUPABASE_URL: "https://stageref.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY: "sb_secret_staging_key_123456",
+        SUPABASE_BUCKET: "logbook-uploads",
+        SUPABASE_PRIVATE_BUCKET: "logbook-private-uploads",
+        EMAIL_PROVIDER: "console",
+        EMAIL_FROM: "Staging <no-reply@staging.example.edu>",
+      },
+      vercelEnv: {
+        NODE_ENV: "production",
+        DEPLOY_ENV: "staging",
+        API_BASE_URL: "https://be-logbook-api-staging.onrender.com",
+        API_INTERNAL_SECRET: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6",
+        NEXTAUTH_URL: "https://be-logbook-staging.vercel.app",
+        ALLOWED_ORIGINS: "https://be-logbook-staging.vercel.app",
+        NEXTAUTH_SECRET: "z9y8x7w6v5u4t3s2r1q0p9o8n7m6l5k4j3",
+        DISABLE_AUTH: "false",
+        DATABASE_URL: "postgresql://postgres.stageref:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres?pgbouncer=true",
+        DIRECT_URL: "postgresql://postgres.stageref:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres",
+        NEXT_PUBLIC_FIREBASE_API_KEY: "AIzaStagingKeyOnly",
+        NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: "be-log-staging.firebaseapp.com",
+        NEXT_PUBLIC_FIREBASE_PROJECT_ID: "be-log-staging",
+        NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: "be-log-staging.firebasestorage.app",
+        NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: "1234567890",
+        NEXT_PUBLIC_FIREBASE_APP_ID: "1:1234567890:web:abcdef",
+        FIREBASE_PROJECT_ID: "be-log-staging",
+        FIREBASE_CLIENT_EMAIL: "firebase-adminsdk@be-log-staging.iam.gserviceaccount.com",
+        FIREBASE_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----\\n",
+        UPLOAD_PROVIDER: "supabase",
+        SUPABASE_URL: "https://stageref.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY: "sb_secret_staging_key_123456",
+        SUPABASE_BUCKET: "logbook-uploads",
+        SUPABASE_PRIVATE_BUCKET: "logbook-private-uploads",
+        SUPABASE_PDF_BUCKET: "logbook-pdfs",
+      },
+      processEnv: {
+        PRODUCTION_SUPABASE_REF: "prodref",
+        PRODUCTION_FIREBASE_PROJECT_ID: "be-log-8f474",
+      },
+    });
+
+    const validResult = validateStagingEnvMaps(makeValidMaps());
+    expect(validResult.ok).toBe(true);
+    expect(validResult.errors).toEqual([]);
+
+    // Detect NEXT_PUBLIC exposure of service role key & mismatched internal secret & prod origin
+    const unsafe = makeValidMaps();
+    (unsafe.vercelEnv as Record<string, string>).NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY =
+      unsafe.vercelEnv.SUPABASE_SERVICE_ROLE_KEY;
+    unsafe.vercelEnv.API_INTERNAL_SECRET = "different-secret-0123456789012345678901";
+    unsafe.renderEnv.API_ALLOWED_ORIGINS = "https://be-logbook.vercel.app";
+    unsafe.vercelEnv.FIREBASE_PROJECT_ID = "be-log-8f474";
+
+    const unsafeResult = validateStagingEnvMaps(unsafe);
+    expect(unsafeResult.ok).toBe(false);
+    expect(unsafeResult.errors.some((e) => e.includes("NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY"))).toBe(true);
+    expect(unsafeResult.errors.some((e) => e.includes("API_INTERNAL_SECRET values do not match"))).toBe(true);
+    expect(unsafeResult.errors.some((e) => e.includes("production origin"))).toBe(true);
+    expect(unsafeResult.errors.some((e) => e.includes("PRODUCTION_FIREBASE_PROJECT_ID"))).toBe(true);
+  });
+
+  it("propagates backend 5xx errors with requestId instead of swallowing them as AuthError INVALID_INPUT", async () => {
+    process.env.API_BASE_URL = "https://staging-api.example.com";
+    process.env.API_INTERNAL_SECRET = "0123456789abcdef0123456789abcdef";
+
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error: "Internal server error.",
+          code: "INTERNAL_ERROR",
+          requestId: "req-staging-500",
+        }),
+        { status: 500, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    let thrown: unknown;
+    try {
+      await signupStudentFirebase({ idToken: "tok", name: "Test", rollNo: "R1", mobile: "9876543210" });
+    } catch (err) {
+      thrown = err;
+    }
+
+    expect(thrown).toBeInstanceOf(BackendApiError);
+    expect(thrown).not.toBeInstanceOf(AuthError);
+    expect((thrown as BackendApiError).status).toBe(500);
+    expect((thrown as BackendApiError).requestId).toBe("req-staging-500");
+
+    const sentHeaders = fetchMock.mock.calls[0]?.[1]?.headers as Headers;
+    expect(sentHeaders.get("x-request-id")).toBeTruthy();
+    expect(errSpy).toHaveBeenCalledWith(
+      "[backend-api] backend error response",
+      expect.objectContaining({ requestId: "req-staging-500", status: 500, code: "INTERNAL_ERROR" }),
+    );
   });
 });

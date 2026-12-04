@@ -7,6 +7,7 @@ import { prisma } from "../db.js";
 import { fromJson, toJson } from "../json.js";
 import { ApiDomainError } from "../errors.js";
 import { validateImageBytes } from "../file-validation.js";
+import { uploadToSupabaseStorage, useSupabaseStorage } from "../storage.js";
 import {
   SPONSOR_PARAMETERS,
   SPONSOR_RATINGS,
@@ -122,26 +123,14 @@ async function saveUploadBuffer(
   const safeBase = baseName.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 60) || "file";
   const fileName = `${safeBase}-${Date.now()}-${randomBytes(4).toString("hex")}.${ext}`;
 
-  if (process.env.UPLOAD_PROVIDER === "supabase") {
-    const url = process.env.SUPABASE_URL ?? "";
-    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
-    const bucket = process.env.SUPABASE_PRIVATE_BUCKET ?? "";
-    if (!url || !serviceKey || !bucket) {
-      throw new ApiDomainError("UPLOAD_NOT_CONFIGURED", "Private uploads are not configured.", 500);
-    }
+  if (useSupabaseStorage()) {
     const objectPath = `${subdir}/${fileName}`;
-    const upload = await fetch(`${url.replace(/\/$/, "")}/storage/v1/object/${encodeURIComponent(bucket)}/${objectPath}`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${serviceKey}`,
-        apikey: serviceKey,
-        "content-type": verifiedType,
-        "x-upsert": "false",
-      },
-      body: new Uint8Array(bytes),
+    const reference = await uploadToSupabaseStorage({
+      objectPath,
+      bytes,
+      contentType: verifiedType,
+      failureLabel: "Seal upload failed.",
     });
-    if (!upload.ok) throw new ApiDomainError("UPLOAD_FAILED", "Seal upload failed.", 502);
-    const reference = Buffer.from(`${bucket}/${objectPath}`).toString("base64url");
     return `/api/files/${reference}.${ext}`;
   }
 

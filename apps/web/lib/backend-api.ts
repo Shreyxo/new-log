@@ -1,6 +1,6 @@
 import "server-only";
 
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { getCurrentUser } from "@/lib/permissions";
 
 export class BackendApiError extends Error {
@@ -8,6 +8,7 @@ export class BackendApiError extends Error {
     message: string,
     public readonly code?: string,
     public readonly status = 500,
+    public readonly requestId?: string,
   ) {
     super(message);
     this.name = "BackendApiError";
@@ -78,13 +79,16 @@ async function backendFetch<T>(userId: string, path: string, init: RequestInit =
   const baseUrl = getBackendBaseUrl();
 
   const headers = new Headers(init.headers);
+  const requestId = headers.get("x-request-id")?.trim() || randomUUID();
   headers.set("authorization", `Bearer ${internalToken(userId)}`);
+  headers.set("x-request-id", requestId);
   if (init.body && !headers.has("content-type")) {
     headers.set("content-type", "application/json");
   }
   const baseWithSlash = `${baseUrl}/`;
   const relativePath = path.startsWith("/") ? path.slice(1) : path;
   const targetUrl = new URL(relativePath, baseWithSlash);
+  const method = init.method ?? "GET";
 
   let response: Response;
   try {
@@ -94,20 +98,42 @@ async function backendFetch<T>(userId: string, path: string, init: RequestInit =
       headers,
     });
   } catch (error) {
-    console.error(`[backend-api] fetch failed to ${targetUrl.origin}${targetUrl.pathname}:`, error);
+    console.error("[backend-api] fetch failed", {
+      requestId,
+      method,
+      origin: targetUrl.origin,
+      pathname: targetUrl.pathname,
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
     throw new BackendApiError(
       `Could not reach backend API at ${baseUrl}. Please verify the backend service is running and reachable.`,
       "BACKEND_UNREACHABLE",
       502,
+      requestId,
     );
   }
 
-  const body = (await response.json().catch(() => ({}))) as { error?: string; code?: string } & T;
+  const body = (await response.json().catch(() => ({}))) as {
+    error?: string;
+    code?: string;
+    requestId?: string;
+  } & T;
   if (!response.ok) {
+    const resolvedRequestId = body.requestId ?? requestId;
+    if (response.status >= 500 || !body.code) {
+      console.error("[backend-api] backend error response", {
+        requestId: resolvedRequestId,
+        method,
+        pathname: targetUrl.pathname,
+        status: response.status,
+        code: body.code ?? "NONE",
+      });
+    }
     throw new BackendApiError(
       body.error ?? `Backend request failed (${response.status}).`,
       body.code,
       response.status,
+      resolvedRequestId,
     );
   }
   return body;

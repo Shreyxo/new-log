@@ -1,5 +1,6 @@
 "use server";
 
+import { BackendApiError } from "@/lib/backend-api";
 import {
   AuthError,
   requestPasswordReset,
@@ -20,131 +21,133 @@ export type ActionResult<T = undefined> =
   | { success: true; data: T }
   | { success: false; error: string };
 
-function messageOf(error: unknown): string {
-  if (error instanceof AuthError) return error.message;
-  console.error("auth action failed", error);
+function messageOf(action: string, error: unknown): string {
+  if (error instanceof AuthError) {
+    if (error.code === "EMAIL_FAILED") {
+      console.error("[AUTH_ACTION] Domain email failure", {
+        action,
+        code: error.code,
+      });
+    }
+    return error.message;
+  }
+
+  if (error instanceof BackendApiError) {
+    console.error("[AUTH_ACTION] Backend proxy failure", {
+      action,
+      requestId: error.requestId,
+      status: error.status,
+      code: error.code ?? "NONE",
+    });
+    return "Something went wrong. Please try again.";
+  }
+
+  console.error("[AUTH_ACTION] Unexpected failure", {
+    action,
+    errorName: error instanceof Error ? error.name : typeof error,
+    message: error instanceof Error ? error.message.slice(0, 200) : "Unknown error",
+  });
   return "Something went wrong. Please try again.";
+}
+
+async function runRateLimitedAuthAction<T>(
+  action: string,
+  rateKeyPrefix: string,
+  windowCfg: { limit: number; windowMs: number },
+  rateLimitMessage: string,
+  fn: () => Promise<T>,
+): Promise<ActionResult<T>> {
+  try {
+    const ip = clientIp();
+    const limit = await rateLimit(
+      `${rateKeyPrefix}:${ip}`,
+      windowCfg.limit,
+      windowCfg.windowMs,
+      { sensitive: true },
+    );
+    if (!limit.ok) {
+      if (limit.unavailable) {
+        console.error("[AUTH_ACTION] Distributed rate limiter unavailable (fail closed)", {
+          action,
+          stage: "rate_limit",
+        });
+      }
+      return { success: false, error: rateLimitMessage };
+    }
+
+    const data = await fn();
+    return { success: true, data };
+  } catch (error) {
+    return { success: false, error: messageOf(action, error) };
+  }
 }
 
 export async function signUpAction(
   input: unknown,
 ): Promise<ActionResult<{ userId: string; verificationUrl?: string; message: string }>> {
-  const ip = clientIp();
-  const limit = await rateLimit(`signup:${ip}`, RATE_LIMITS.signup.limit, RATE_LIMITS.signup.windowMs, {
-    sensitive: true,
-  });
-  if (!limit.ok) {
-    return { success: false, error: "Too many sign-up attempts. Please try again later." };
-  }
-
-  try {
-    const data = await signupStudent(input);
-    return { success: true, data };
-  } catch (error) {
-    return { success: false, error: messageOf(error) };
-  }
+  return runRateLimitedAuthAction(
+    "signUpAction",
+    "signup",
+    RATE_LIMITS.signup,
+    "Too many sign-up attempts. Please try again later.",
+    () => signupStudent(input),
+  );
 }
 
 export async function signUpFirebaseAction(
   input: unknown,
 ): Promise<ActionResult<{ userId: string; message: string }>> {
-  const ip = clientIp();
-  const limit = await rateLimit(`signup:${ip}`, RATE_LIMITS.signup.limit, RATE_LIMITS.signup.windowMs, {
-    sensitive: true,
-  });
-  if (!limit.ok) {
-    return { success: false, error: "Too many sign-up attempts. Please try again later." };
-  }
-
-  try {
-    const data = await signupStudentFirebase(input);
-    return { success: true, data };
-  } catch (error) {
-    return { success: false, error: messageOf(error) };
-  }
+  return runRateLimitedAuthAction(
+    "signUpFirebaseAction",
+    "signup",
+    RATE_LIMITS.signup,
+    "Too many sign-up attempts. Please try again later.",
+    () => signupStudentFirebase(input),
+  );
 }
 
 export async function syncEmailVerificationAction(
   idToken: string,
 ): Promise<ActionResult<{ success: boolean; email: string; alreadyVerified?: boolean }>> {
-  const ip = clientIp();
-  const limit = await rateLimit(
-    `sync-verify:${ip}`,
-    RATE_LIMITS.resendVerification.limit,
-    RATE_LIMITS.resendVerification.windowMs,
-    { sensitive: true },
+  return runRateLimitedAuthAction(
+    "syncEmailVerificationAction",
+    "sync-verify",
+    RATE_LIMITS.resendVerification,
+    "Too many verification requests. Please try again later.",
+    () => syncEmailVerification(idToken),
   );
-  if (!limit.ok) {
-    return { success: false, error: "Too many verification requests. Please try again later." };
-  }
-
-  try {
-    const data = await syncEmailVerification(idToken);
-    return { success: true, data };
-  } catch (error) {
-    return { success: false, error: messageOf(error) };
-  }
 }
 
 export async function resendVerificationAction(
   input: unknown,
 ): Promise<ActionResult<{ success: true; message: string; alreadyVerified?: boolean; verificationUrl?: string }>> {
-  const ip = clientIp();
-  const limit = await rateLimit(
-    `resend-verify:${ip}`,
-    RATE_LIMITS.resendVerification.limit,
-    RATE_LIMITS.resendVerification.windowMs,
-    { sensitive: true },
+  return runRateLimitedAuthAction(
+    "resendVerificationAction",
+    "resend-verify",
+    RATE_LIMITS.resendVerification,
+    "Too many verification requests. Please try again later.",
+    () => resendVerificationEmail(input),
   );
-  if (!limit.ok) {
-    return { success: false, error: "Too many verification requests. Please try again later." };
-  }
-
-  try {
-    const data = await resendVerificationEmail(input);
-    return { success: true, data };
-  } catch (error) {
-    return { success: false, error: messageOf(error) };
-  }
 }
 
 export async function requestPasswordResetAction(
   input: unknown,
 ): Promise<ActionResult<{ success: true; message: string; resetUrl?: string }>> {
-  const ip = clientIp();
-  const limit = await rateLimit(
-    `reset:${ip}`,
-    RATE_LIMITS.passwordReset.limit,
-    RATE_LIMITS.passwordReset.windowMs,
-    { sensitive: true },
+  return runRateLimitedAuthAction(
+    "requestPasswordResetAction",
+    "reset",
+    RATE_LIMITS.passwordReset,
+    "Too many requests. Please try again later.",
+    () => requestPasswordReset(input),
   );
-  if (!limit.ok) {
-    return { success: false, error: "Too many requests. Please try again later." };
-  }
-
-  try {
-    const data = await requestPasswordReset(input);
-    return { success: true, data };
-  } catch (error) {
-    return { success: false, error: messageOf(error) };
-  }
 }
 
 export async function resetPasswordAction(input: unknown): Promise<ActionResult<{ message: string }>> {
-  const limit = await rateLimit(
-    `reset-complete:${clientIp()}`,
-    RATE_LIMITS.passwordReset.limit,
-    RATE_LIMITS.passwordReset.windowMs,
-    { sensitive: true },
+  return runRateLimitedAuthAction(
+    "resetPasswordAction",
+    "reset-complete",
+    RATE_LIMITS.passwordReset,
+    "Too many requests. Please try again later.",
+    () => resetPassword(input),
   );
-  if (!limit.ok) {
-    return { success: false, error: "Too many requests. Please try again later." };
-  }
-
-  try {
-    const data = await resetPassword(input);
-    return { success: true, data };
-  } catch (error) {
-    return { success: false, error: messageOf(error) };
-  }
 }

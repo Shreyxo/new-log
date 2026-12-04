@@ -7,6 +7,7 @@ import { prisma } from "../db.js";
 import { fromJson, toJson } from "../json.js";
 import { ApiDomainError } from "../errors.js";
 import { validateDocumentBytes } from "../file-validation.js";
+import { uploadToSupabaseStorage, useSupabaseStorage } from "../storage.js";
 import {
   CHECKLIST_ITEMS,
   COMPETITION_TYPES,
@@ -18,24 +19,6 @@ export type RecordsActor = { id: string; role: string; name?: string };
 
 const MAX_DOC_BYTES = 10 * 1024 * 1024; // 10 MB
 const ALLOWED_DOC_TYPES = ["application/pdf", "image/jpeg", "image/png"] as const;
-
-/** See group-info.ts: prefer Supabase in production even if the provider env is unset. */
-function useSupabaseStorage(): boolean {
-  if (process.env.UPLOAD_PROVIDER === "supabase") return true;
-  return Boolean(
-    process.env.NODE_ENV === "production" &&
-      process.env.SUPABASE_URL &&
-      process.env.SUPABASE_SERVICE_ROLE_KEY,
-  );
-}
-
-function privateBucket(): string {
-  return (
-    process.env.SUPABASE_PRIVATE_BUCKET ||
-    process.env.SUPABASE_BUCKET ||
-    ""
-  ).trim();
-}
 
 const idSchema = z.string().min(1);
 const shortText = (max: number, label: string) =>
@@ -115,25 +98,13 @@ async function persistDocument(
   const fileName = `${safeBase}-${Date.now()}-${randomBytes(4).toString("hex")}.${ext}`;
 
   if (useSupabaseStorage()) {
-    const url = process.env.SUPABASE_URL ?? "";
-    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
-    const bucket = privateBucket();
-    if (!url || !serviceKey || !bucket) {
-      throw new ApiDomainError("UPLOAD_NOT_CONFIGURED", "Private uploads are not configured.", 500);
-    }
     const objectPath = `${subdir}/${fileName}`;
-    const upload = await fetch(`${url.replace(/\/$/, "")}/storage/v1/object/${encodeURIComponent(bucket)}/${objectPath}`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${serviceKey}`,
-        apikey: serviceKey,
-        "content-type": verifiedType,
-        "x-upsert": "false",
-      },
-      body: new Uint8Array(bytes),
+    const reference = await uploadToSupabaseStorage({
+      objectPath,
+      bytes,
+      contentType: verifiedType,
+      failureLabel: "Document upload failed.",
     });
-    if (!upload.ok) throw new ApiDomainError("UPLOAD_FAILED", "Document upload failed.", 502);
-    const reference = Buffer.from(`${bucket}/${objectPath}`).toString("base64url");
     return `/api/files/${reference}.${ext}`;
   }
 

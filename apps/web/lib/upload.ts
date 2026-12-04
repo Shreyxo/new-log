@@ -84,10 +84,8 @@ function normalizeObjectPath(objectPath: string): string | null {
 }
 
 /**
- * Buckets to search for an existing object. Old deployments stored team photos
- * and final PDFs under the public `logbook-uploads` bucket, while newer uploads
- * use the private bucket. Try both so existing rows keep working after a
- * provider/bucket change.
+ * Resolves configured Supabase buckets to check when reading existing objects.
+ * Never falls back to hardcoded production bucket names.
  */
 function storageBuckets(preferred: Array<string | undefined> = []): string[] {
   return Array.from(
@@ -97,13 +95,51 @@ function storageBuckets(preferred: Array<string | undefined> = []): string[] {
         process.env.SUPABASE_PRIVATE_BUCKET,
         process.env.SUPABASE_BUCKET,
         process.env.SUPABASE_PDF_BUCKET,
-        "logbook-uploads",
-        "logbook-private-uploads",
       ]
         .map((bucket) => (bucket ?? "").trim())
         .filter(Boolean),
     ),
   );
+}
+
+/** Returns the configured Supabase upload bucket without hardcoded defaults. */
+export function getSupabaseUploadBucket(): string {
+  return (
+    process.env.SUPABASE_PRIVATE_BUCKET ||
+    process.env.SUPABASE_BUCKET ||
+    ""
+  ).trim();
+}
+
+/** Returns the configured Supabase PDF bucket without hardcoded defaults. */
+export function getSupabasePdfBucket(): string {
+  return (
+    process.env.SUPABASE_PDF_BUCKET ||
+    process.env.SUPABASE_PRIVATE_BUCKET ||
+    process.env.SUPABASE_BUCKET ||
+    ""
+  ).trim();
+}
+
+/** Validates Supabase Storage configuration for upload or PDF persistence. */
+export function getSupabaseStorageConfig(kind: "upload" | "pdf" = "upload"): {
+  url: string;
+  serviceKey: string;
+  bucket: string;
+} {
+  const url = (process.env.SUPABASE_URL ?? "").trim().replace(/\/$/, "");
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
+  const bucket = kind === "pdf" ? getSupabasePdfBucket() : getSupabaseUploadBucket();
+
+  if (!url || !serviceKey || !bucket) {
+    const message =
+      kind === "pdf"
+        ? "PDF storage is not configured. Set SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and SUPABASE_PDF_BUCKET."
+        : "Private uploads are not configured. Set SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and SUPABASE_PRIVATE_BUCKET.";
+    throw new AppError("UPLOAD_NOT_CONFIGURED", message);
+  }
+
+  return { url, serviceKey, bucket };
 }
 
 async function downloadFromSupabase(
@@ -207,19 +243,7 @@ async function uploadToSupabase(
   bytes: Buffer,
   contentType: string,
 ): Promise<string> {
-  const url = process.env.SUPABASE_URL ?? "";
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
-  const bucket = (
-    process.env.SUPABASE_PRIVATE_BUCKET ||
-    process.env.SUPABASE_BUCKET ||
-    ""
-  ).trim();
-  if (!url || !serviceKey || !bucket) {
-    throw new AppError(
-      "UPLOAD_NOT_CONFIGURED",
-      "Private uploads are not configured. Set SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and SUPABASE_PRIVATE_BUCKET.",
-    );
-  }
+  const { url, serviceKey, bucket } = getSupabaseStorageConfig("upload");
   const { createClient } = await import("@supabase/supabase-js");
   const supabase = createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
@@ -230,6 +254,12 @@ async function uploadToSupabase(
     upsert: false,
   });
   if (error) {
+    if (/bucket.*not found/i.test(error.message)) {
+      throw new AppError(
+        "UPLOAD_FAILED",
+        `Configured Supabase bucket "${bucket}" was not found. Create it as a private bucket in Supabase Storage before uploading.`,
+      );
+    }
     throw new AppError("UPLOAD_FAILED", `Supabase upload failed: ${error.message}`);
   }
   const reference = Buffer.from(`${bucket}/${objectPath}`).toString("base64url");
@@ -272,20 +302,7 @@ export async function saveGeneratedPdf(fileName: string, bytes: Buffer): Promise
     return `/media/pdf/${fileName}`;
   }
 
-  const url = process.env.SUPABASE_URL ?? "";
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
-  const bucket = (
-    process.env.SUPABASE_PDF_BUCKET ||
-    process.env.SUPABASE_PRIVATE_BUCKET ||
-    process.env.SUPABASE_BUCKET ||
-    ""
-  ).trim();
-  if (!url || !serviceKey || !bucket) {
-    throw new AppError(
-      "UPLOAD_NOT_CONFIGURED",
-      "PDF storage is not configured. Set SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and SUPABASE_PDF_BUCKET.",
-    );
-  }
+  const { url, serviceKey, bucket } = getSupabaseStorageConfig("pdf");
 
   const { createClient } = await import("@supabase/supabase-js");
   const supabase = createClient(url, serviceKey, {
@@ -296,7 +313,15 @@ export async function saveGeneratedPdf(fileName: string, bytes: Buffer): Promise
     contentType: "application/pdf",
     upsert: false,
   });
-  if (error) throw new AppError("UPLOAD_FAILED", `PDF storage upload failed: ${error.message}`);
+  if (error) {
+    if (/bucket.*not found/i.test(error.message)) {
+      throw new AppError(
+        "UPLOAD_FAILED",
+        `Configured Supabase PDF bucket "${bucket}" was not found. Create it as a private bucket in Supabase Storage before generating PDFs.`,
+      );
+    }
+    throw new AppError("UPLOAD_FAILED", `PDF storage upload failed: ${error.message}`);
+  }
   return `${SUPABASE_PDF_PREFIX}${bucket}/${objectPath}`;
 }
 

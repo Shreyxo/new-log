@@ -26,6 +26,10 @@
     "db:deploy": "node scripts/migrate-deploy.js",
     "db:deploy:staging": "node scripts/migrate-deploy.js --staging",
     "db:seed": "tsx prisma/seed.ts",
+    "db:seed:staging": "tsx prisma/seed.ts --staging",
+    "env:validate:render": "node scripts/validate-staging-env.js --render-only",
+    "env:validate:staging": "node scripts/validate-staging-env.js",
+    "env:validate:vercel": "node scripts/validate-staging-env.js --vercel-only",
     "hod:upsert": "node scripts/upsert-hod.js",
     "storage:migrate-private": "tsx scripts/migrate-uploads-to-private.ts",
     "db:backup": "tsx scripts/export-backup.ts"

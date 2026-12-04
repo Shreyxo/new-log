@@ -6,32 +6,11 @@ import { prisma } from "../db.js";
 import { toJson } from "../json.js";
 import { ApiDomainError } from "../errors.js";
 import { validateImageBytes } from "../file-validation.js";
+import { uploadToSupabaseStorage, useSupabaseStorage } from "../storage.js";
 
 export type GroupInfoActor = { id: string; role: string };
 
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
-
-/**
- * Production hosts (Render/Vercel) have an ephemeral filesystem. If the provider
- * was left at its local default but Supabase credentials exist, persist uploads
- * remotely instead of losing them on the next deploy/restart.
- */
-function useSupabaseStorage(): boolean {
-  if (process.env.UPLOAD_PROVIDER === "supabase") return true;
-  return Boolean(
-    process.env.NODE_ENV === "production" &&
-      process.env.SUPABASE_URL &&
-      process.env.SUPABASE_SERVICE_ROLE_KEY,
-  );
-}
-
-function privateBucket(): string {
-  return (
-    process.env.SUPABASE_PRIVATE_BUCKET ||
-    process.env.SUPABASE_BUCKET ||
-    ""
-  ).trim();
-}
 
 const coverSchema = z.object({
   department: z.string().trim().max(80, "Department is too long").optional().or(z.literal("")),
@@ -179,25 +158,13 @@ async function storePhoto(bytes: Buffer, contentType: "image/jpeg" | "image/png"
   const ext = contentType === "image/png" ? "png" : "jpg";
   const fileName = `${memberId.replace(/[^a-zA-Z0-9_-]/g, "")}-${Date.now()}-${randomBytes(4).toString("hex")}.${ext}`;
   if (useSupabaseStorage()) {
-    const url = process.env.SUPABASE_URL ?? "";
-    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
-    const bucket = privateBucket();
-    if (!url || !serviceKey || !bucket) {
-      throw new ApiDomainError("UPLOAD_NOT_CONFIGURED", "Private uploads are not configured.", 500);
-    }
     const objectPath = `group-members/${fileName}`;
-    const upload = await fetch(`${url.replace(/\/$/, "")}/storage/v1/object/${encodeURIComponent(bucket)}/${objectPath}`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${serviceKey}`,
-        apikey: serviceKey,
-        "content-type": contentType,
-        "x-upsert": "false",
-      },
-      body: new Uint8Array(bytes),
+    const reference = await uploadToSupabaseStorage({
+      objectPath,
+      bytes,
+      contentType,
+      failureLabel: "Photo upload failed.",
     });
-    if (!upload.ok) throw new ApiDomainError("UPLOAD_FAILED", "Photo upload failed.", 502);
-    const reference = Buffer.from(`${bucket}/${objectPath}`).toString("base64url");
     return `/api/files/${reference}.${ext}`;
   }
   if (process.env.NODE_ENV === "production") {

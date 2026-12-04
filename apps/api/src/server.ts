@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { randomUUID } from "node:crypto";
 import { loadEnvFile } from "node:process";
 import { z } from "zod";
 import { authenticateRequest, readInternalIdentity } from "./auth.js";
@@ -190,6 +191,16 @@ const allowedOrigins = new Set(
     .filter(Boolean),
 );
 
+function extractRequestId(request: IncomingMessage): string {
+  const raw = request.headers["x-request-id"];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  const trimmed = value?.trim();
+  if (trimmed && /^[A-Za-z0-9_-]{8,64}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return randomUUID();
+}
+
 function sendJson(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
@@ -207,7 +218,7 @@ function applyCors(request: IncomingMessage, response: ServerResponse): boolean 
   response.setHeader("access-control-allow-origin", origin);
   response.setHeader("vary", "Origin");
   response.setHeader("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-  response.setHeader("access-control-allow-headers", "authorization, content-type");
+  response.setHeader("access-control-allow-headers", "authorization, content-type, x-request-id");
   return true;
 }
 
@@ -1202,15 +1213,33 @@ const server = createServer((request, response) => {
     return;
   }
 
+  const requestId = extractRequestId(request);
+  response.setHeader("x-request-id", requestId);
+
   const pathname = new URL(request.url ?? "/", "http://api.local").pathname;
   if (request.method === "GET" && (pathname === "/health" || pathname === "/v1/health")) {
     sendJson(response, 200, { status: "ok", service: "be-logbook-api" });
     return;
   }
   void handleApiRequest(request, response).catch((error: unknown) => {
-    console.error("API request failed", error);
-    if (!response.headersSent) sendJson(response, 500, { error: "Internal server error." });
-    else response.end();
+    const errObj = error as { name?: unknown; code?: unknown };
+    console.error("[API] Unhandled request error", {
+      requestId,
+      method: request.method ?? "UNKNOWN",
+      pathname,
+      errorName: typeof errObj?.name === "string" ? errObj.name : typeof error,
+      errorCode: typeof errObj?.code === "string" ? errObj.code : undefined,
+      message: error instanceof Error ? error.message.slice(0, 200) : "Unexpected error",
+    });
+    if (!response.headersSent) {
+      sendJson(response, 500, {
+        error: "Internal server error.",
+        code: "INTERNAL_ERROR",
+        requestId,
+      });
+    } else {
+      response.end();
+    }
   });
 });
 

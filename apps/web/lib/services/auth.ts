@@ -51,7 +51,7 @@ function getWebOrigin(): string | undefined {
   if (process.env.NEXTAUTH_URL) {
     return process.env.NEXTAUTH_URL.replace(/\/$/, "");
   }
-  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+  if (process.env.VERCEL_ENV !== "preview" && process.env.VERCEL_PROJECT_PRODUCTION_URL) {
     return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`.replace(/\/$/, "");
   }
   if (process.env.VERCEL_URL) {
@@ -60,14 +60,32 @@ function getWebOrigin(): string | undefined {
   return undefined;
 }
 
+const DOMAIN_AUTH_ERROR_CODES = new Set<string>([
+  "INVALID_INPUT",
+  "EMAIL_DOMAIN",
+  "EMAIL_TAKEN",
+  "ROLL_TAKEN",
+  "INVALID_TOKEN",
+  "EXPIRED_TOKEN",
+  "ALREADY_VERIFIED",
+  "USER_NOT_FOUND",
+  "EMAIL_FAILED",
+  "RATE_LIMITED",
+]);
+
 function toAuthError(error: unknown): never {
-  if (error instanceof BackendApiError && error.code) {
-    throw new AuthError(error.code as AuthError["code"], error.message);
+  if (error instanceof BackendApiError) {
+    // Preserve typed domain failures (and EMAIL_FAILED) for user-safe display;
+    // let unexpected 5xx / config / unreachable failures propagate cleanly so server actions log them.
+    if (error.code && DOMAIN_AUTH_ERROR_CODES.has(error.code) && (error.status < 500 || error.code === "EMAIL_FAILED")) {
+      throw new AuthError(error.code as AuthError["code"], error.message);
+    }
+    throw error;
   }
-  if (error instanceof Error) {
-    throw new AuthError("INVALID_INPUT", error.message);
+  if (error instanceof AuthError) {
+    throw error;
   }
-  throw new AuthError("INVALID_INPUT", String(error));
+  throw error;
 }
 
 /** Student self-registration via the backend API. */

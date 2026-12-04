@@ -41,16 +41,31 @@ function sameDbTarget(urlA, urlB) {
   }
 }
 
+function extractSupabaseRef(dbInfo) {
+  const userMatch = /^postgres\.([a-z0-9_-]+)$/i.exec(dbInfo.username || "");
+  if (userMatch?.[1]) {
+    return userMatch[1].toLowerCase();
+  }
+  const hostMatch = /^db\.([a-z0-9_-]+)\.supabase\.co$/i.exec(dbInfo.hostname || "");
+  if (hostMatch?.[1]) {
+    return hostMatch[1].toLowerCase();
+  }
+  return null;
+}
+
 /**
  * Validates migration target safety before running Prisma migrations.
- * Throws if DATABASE_URL is missing or if a staging migration attempts
- * to target a production database or lacks explicit staging target verification.
+ * Requires DATABASE_URL and DIRECT_URL, and rejects any staging migration
+ * that targets production or lacks explicit staging target verification.
  */
 function assertSafeMigrationTarget(env = process.env, argv = process.argv.slice(2)) {
   const databaseUrl = env.DATABASE_URL?.trim();
   const directUrl = env.DIRECT_URL?.trim();
   if (!databaseUrl) {
     throw new Error("Missing DATABASE_URL environment variable for prisma migrate deploy.");
+  }
+  if (!directUrl) {
+    throw new Error("Missing DIRECT_URL environment variable for prisma migrate deploy.");
   }
 
   let dbInfo;
@@ -60,52 +75,85 @@ function assertSafeMigrationTarget(env = process.env, argv = process.argv.slice(
     throw new Error("DATABASE_URL is not a valid database connection URL.");
   }
 
+  let directInfo;
+  try {
+    directInfo = parseDbTarget(directUrl);
+  } catch {
+    throw new Error("DIRECT_URL is not a valid database connection URL.");
+  }
+
+  const dbRef = extractSupabaseRef(dbInfo);
+  const directRef = extractSupabaseRef(directInfo);
+  if (dbRef && directRef && dbRef !== directRef) {
+    throw new Error(
+      "Database configuration error: DATABASE_URL and DIRECT_URL reference different Supabase projects.",
+    );
+  }
+
   const isStaging =
     argv.includes("--staging") ||
     env.DEPLOY_ENV?.trim().toLowerCase() === "staging" ||
     env.MIGRATE_TARGET?.trim().toLowerCase() === "staging";
 
   if (!isStaging) {
-    return { isStaging: false, hostname: dbInfo.hostname, schema: dbInfo.schema };
+    return {
+      isStaging: false,
+      environment: "default",
+      projectRef: directRef || dbRef,
+      hostname: dbInfo.hostname,
+      schema: dbInfo.schema,
+    };
   }
 
   const prodUrls = [env.PRODUCTION_DATABASE_URL?.trim(), env.PRODUCTION_DIRECT_URL?.trim()].filter(Boolean);
   for (const prodUrl of prodUrls) {
-    if (sameDbTarget(databaseUrl, prodUrl) || (directUrl && sameDbTarget(directUrl, prodUrl))) {
+    if (sameDbTarget(databaseUrl, prodUrl) || sameDbTarget(directUrl, prodUrl)) {
       throw new Error(
         "Refusing to run staging migrations: DATABASE_URL or DIRECT_URL matches the production database.",
       );
     }
   }
 
+  const stagingRef = env.STAGING_SUPABASE_REF?.trim();
   const prodRef = env.PRODUCTION_SUPABASE_REF?.trim();
+
   if (
     prodRef &&
-    (databaseUrl.includes(prodRef) || (directUrl && directUrl.includes(prodRef)))
+    (
+      (stagingRef && stagingRef.toLowerCase() === prodRef.toLowerCase()) ||
+      dbRef === prodRef.toLowerCase() ||
+      directRef === prodRef.toLowerCase() ||
+      databaseUrl.includes(prodRef) ||
+      directUrl.includes(prodRef)
+    )
   ) {
     throw new Error(
-      "Refusing to run staging migrations: connection string references PRODUCTION_SUPABASE_REF.",
+      "Refusing to run staging migrations: connection string or staging ref references PRODUCTION_SUPABASE_REF.",
     );
   }
 
-  const stagingRef = env.STAGING_SUPABASE_REF?.trim();
   const expectedHost = env.EXPECTED_DB_HOST?.trim().toLowerCase();
   const expectedSchema = env.EXPECTED_DB_SCHEMA?.trim();
   const stagingUrl = env.STAGING_DATABASE_URL?.trim();
 
-  if (!stagingRef && !expectedHost && !expectedSchema && !stagingUrl) {
+  if (!stagingRef) {
     throw new Error(
-      "Staging migrations require an explicit target guard: set STAGING_SUPABASE_REF, EXPECTED_DB_HOST, EXPECTED_DB_SCHEMA, or STAGING_DATABASE_URL.",
+      "Staging migrations require STAGING_SUPABASE_REF as an explicit target guard.",
     );
   }
 
-  if (stagingRef) {
-    if (!databaseUrl.includes(stagingRef)) {
-      throw new Error("Staging migration aborted: DATABASE_URL does not match STAGING_SUPABASE_REF.");
-    }
-    if (directUrl && !directUrl.includes(stagingRef)) {
-      throw new Error("Staging migration aborted: DIRECT_URL does not match STAGING_SUPABASE_REF.");
-    }
+  const normalizedStagingRef = stagingRef.toLowerCase();
+  if (
+    (dbRef && dbRef !== normalizedStagingRef) ||
+    (!dbRef && !databaseUrl.includes(stagingRef))
+  ) {
+    throw new Error("Staging migration aborted: DATABASE_URL does not match STAGING_SUPABASE_REF.");
+  }
+  if (
+    (directRef && directRef !== normalizedStagingRef) ||
+    (!directRef && !directUrl.includes(stagingRef))
+  ) {
+    throw new Error("Staging migration aborted: DIRECT_URL does not match STAGING_SUPABASE_REF.");
   }
 
   if (expectedHost && dbInfo.hostname !== expectedHost) {
@@ -124,7 +172,13 @@ function assertSafeMigrationTarget(env = process.env, argv = process.argv.slice(
     throw new Error("Staging migration aborted: DATABASE_URL does not match STAGING_DATABASE_URL.");
   }
 
-  return { isStaging: true, hostname: dbInfo.hostname, schema: dbInfo.schema };
+  return {
+    isStaging: true,
+    environment: "staging",
+    projectRef: directRef || dbRef || normalizedStagingRef,
+    hostname: dbInfo.hostname,
+    schema: dbInfo.schema,
+  };
 }
 
 async function clearIdleMigrationLock(directUrl) {
@@ -170,7 +224,7 @@ async function runMigrateDeploy({
 } = {}) {
   const target = assertSafeMigrationTarget(env, argv);
   console.log(
-    `[migrate] Running prisma migrate deploy (${target.isStaging ? "staging" : "default"} host=${target.hostname} schema=${target.schema})`,
+    `[migrate] Running prisma migrate deploy (env=${target.environment} ref=${target.projectRef ?? "custom"} schema=${target.schema})`,
   );
   await clearLockFn(env.DIRECT_URL);
   execFn("npx prisma migrate deploy", { stdio: "inherit", env });
@@ -186,6 +240,7 @@ if (require.main === module) {
 
 module.exports = {
   assertSafeMigrationTarget,
+  extractSupabaseRef,
   parseDbTarget,
   runMigrateDeploy,
   sameDbTarget,

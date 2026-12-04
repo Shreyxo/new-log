@@ -2,6 +2,10 @@
 
 This guide defines an isolated staging environment that cannot connect to or mutate production data.
 
+For full step-by-step setup and variable definitions, also see:
+- [Supabase Staging Setup Guide](./supabase-staging.md)
+- [Staging Environment Variables & Deployment Reference](./staging-environment-variables.md)
+
 ## 1. Environment Isolation Matrix
 
 Never reuse production secrets, databases, or buckets in staging:
