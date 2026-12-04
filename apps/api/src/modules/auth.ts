@@ -299,7 +299,11 @@ export async function signupStudent(input: unknown): Promise<{
 }
 
 /** Credentials authentication for NextAuth (supports gradual migration to Firebase) */
-export async function authenticate(email: string, password: string): Promise<AuthResult> {
+export async function authenticate(
+  email: string,
+  password: string,
+  options?: { disableFirebaseMigration?: boolean },
+): Promise<AuthResult> {
   const normalizedEmail = email.trim().toLowerCase();
   const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
   if (!user) return { ok: false, reason: "INVALID_CREDENTIALS" };
@@ -309,13 +313,13 @@ export async function authenticate(email: string, password: string): Promise<Aut
   const isStaff = user.role === "GUIDE" || user.role === "HOD" || user.createdVia === "HOD_CREATED";
   const isEmailVerified = !!(user.emailVerified || user.emailVerifiedAt || isStaff);
 
-  // If the user has already migrated to Firebase, Firebase is the sole password authority.
-  // Legacy password verification must be rejected to prevent stale password divergence (Section 10).
-  if (user.firebaseUid) {
+  // If the user has already migrated to Firebase, Firebase is the sole password authority
+  // unless Firebase auth is bypassed for direct backend credential authentication.
+  if (user.firebaseUid && !options?.disableFirebaseMigration) {
     return { ok: false, reason: "MIGRATED_TO_FIREBASE" };
   }
 
-  // Legacy user: verify against existing passwordHash
+  // Legacy / backend user: verify against existing passwordHash
   const passwordOk = await verifyPassword(password, user.passwordHash);
   if (!passwordOk) return { ok: false, reason: "INVALID_CREDENTIALS" };
 
@@ -325,7 +329,7 @@ export async function authenticate(email: string, password: string): Promise<Aut
   }
 
   // User entered valid legacy credentials: migrate to Firebase (Section 7)
-  if (isFirebaseAdminConfigured()) {
+  if (!options?.disableFirebaseMigration && isFirebaseAdminConfigured()) {
     try {
       let firebaseUser = await getFirebaseUserByEmail(normalizedEmail);
       if (firebaseUser) {

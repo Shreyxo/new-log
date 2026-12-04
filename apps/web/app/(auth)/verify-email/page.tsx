@@ -7,11 +7,9 @@ export const metadata = { title: "Verify email — Digital BE Log Book" };
 export default async function VerifyEmailPage({
   searchParams,
 }: {
-  searchParams?: { token?: string; oobCode?: string; mode?: string };
+  searchParams?: { token?: string };
 }) {
   const token = searchParams?.token;
-  const oobCode = searchParams?.oobCode;
-  const mode = searchParams?.mode;
 
   let errorMessage: string | null = null;
   let errorCode: string | null = null;
@@ -46,8 +44,6 @@ export default async function VerifyEmailPage({
           alreadyVerified={alreadyVerified}
           errorMessage={errorMessage}
           errorCode={errorCode}
-          oobCode={oobCode}
-          mode={mode}
         />
       </CardContent>
     </Card>

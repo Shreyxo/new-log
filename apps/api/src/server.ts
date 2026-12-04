@@ -158,7 +158,6 @@ import {
   authenticateWithFirebase,
   signupStudentFirebase,
   syncEmailVerification,
-  resendFirebaseVerificationEmail,
   requestPasswordReset,
   resetPassword,
   signupStudent,
@@ -430,12 +429,18 @@ async function handleAuthRequest(
     }
     if (method === "POST" && pathname === "/v1/auth/login") {
       const body = (await readJson(request)) as { email?: string; password?: string };
-      sendJson(response, 200, await authenticate(body.email ?? "", body.password ?? ""));
+      sendJson(
+        response,
+        200,
+        await authenticate(body.email ?? "", body.password ?? "", {
+          disableFirebaseMigration: true,
+        }),
+      );
       return true;
     }
     if (method === "POST" && pathname === "/v1/auth/resend-verification") {
       const body = await readJson(request);
-      sendJson(response, 200, await resendFirebaseVerificationEmail(body));
+      sendJson(response, 200, await resendVerificationEmail(body));
       return true;
     }
     if (method === "POST" && pathname === "/v1/auth/verify-email") {
