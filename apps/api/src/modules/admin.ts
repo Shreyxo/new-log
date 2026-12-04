@@ -6,6 +6,12 @@ import { hashPassword } from "../password.js";
 import { ApiDomainError } from "../errors.js";
 import { getGroupCompletion } from "../completion/index.js";
 import { onGuideAssigned, onPdfPermission } from "./notifications.js";
+import {
+  createFirebaseUser,
+  deleteFirebaseUser,
+  getFirebaseUserByEmail,
+  isFirebaseAdminConfigured,
+} from "../firebase-admin.js";
 
 /**
  * HOD Administration Module (F3).
@@ -170,31 +176,64 @@ export async function createGuide(actor: AdminActor, input: unknown): Promise<{ 
 
   const passwordHash = await hashPassword(password);
 
-  const user = await prisma.$transaction(async (tx) => {
-    const created = await tx.user.create({
-      data: {
-        name,
-        email,
-        mobile: guideMobile || null,
-        role: "GUIDE",
-        passwordHash,
-        emailVerified: new Date(),
-        emailVerifiedAt: new Date(),
-        createdVia: "HOD_CREATED",
-      },
+  // Provision Firebase user eagerly when Firebase Admin is configured so HOD-created
+  // guides can immediately sign in and use Firebase password reset.
+  let firebaseUid: string | null = null;
+  let createdNewFirebaseUser = false;
+  if (isFirebaseAdminConfigured()) {
+    try {
+      const existingFb = await getFirebaseUserByEmail(email);
+      if (existingFb) {
+        firebaseUid = existingFb.uid;
+      } else {
+        const fbUser = await createFirebaseUser({
+          email,
+          password,
+          displayName: name,
+          emailVerified: true,
+        });
+        firebaseUid = fbUser.uid;
+        createdNewFirebaseUser = true;
+      }
+    } catch (fbErr) {
+      console.warn("[ADMIN] Firebase guide provisioning skipped (will migrate on first login):", fbErr);
+    }
+  }
+
+  let user;
+  try {
+    user = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          name,
+          email,
+          mobile: guideMobile || null,
+          role: "GUIDE",
+          passwordHash,
+          firebaseUid,
+          emailVerified: new Date(),
+          emailVerifiedAt: new Date(),
+          createdVia: "HOD_CREATED",
+        },
+      });
+      await logAction(
+        {
+          userId: actor.id,
+          action: "GUIDE_CREATE",
+          entity: "User",
+          entityId: created.id,
+          after: { name, email, role: "GUIDE", ...(firebaseUid ? { firebaseUid } : {}) },
+        },
+        tx,
+      );
+      return created;
     });
-    await logAction(
-      {
-        userId: actor.id,
-        action: "GUIDE_CREATE",
-        entity: "User",
-        entityId: created.id,
-        after: { name, email, role: "GUIDE" },
-      },
-      tx,
-    );
-    return created;
-  });
+  } catch (dbErr) {
+    if (createdNewFirebaseUser && firebaseUid) {
+      await deleteFirebaseUser(firebaseUid);
+    }
+    throw dbErr;
+  }
 
   return { userId: user.id };
 }

@@ -1,27 +1,50 @@
 import { PrismaClient } from "@prisma/client";
 
-const defaultDbUrl =
-  "postgresql://postgres.zhlsxqbdrdctiwdaeuuq:Shreyas%40311238@aws-0-eu-west-1.pooler.supabase.com:6543/postgres?pgbouncer=true&connection_limit=5&pool_timeout=30&sslmode=require";
-
-if (!process.env.DATABASE_URL) {
-  process.env.DATABASE_URL = defaultDbUrl;
+/**
+ * Validates and returns DATABASE_URL without any hardcoded production fallback.
+ */
+export function getDatabaseUrl(): string {
+  const url = process.env.DATABASE_URL?.trim();
+  if (!url) {
+    throw new Error(
+      "Missing DATABASE_URL environment variable. Configure an explicit PostgreSQL connection string; refusing to fall back to any default database.",
+    );
+  }
+  return url;
 }
 
 /**
  * Prisma singleton. Next.js hot-reloads modules in development, which would
- * otherwise open a new pool on every reload.
+ * otherwise open a new pool on every reload. Instantiation is deferred until
+ * first use so static build analysis does not fail before runtime env injection.
  */
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;
 };
 
-export const prisma =
-  globalForPrisma.prisma ??
-  new PrismaClient({
-    datasourceUrl: process.env.DATABASE_URL || defaultDbUrl,
+export function getPrismaClient(): PrismaClient {
+  const datasourceUrl = getDatabaseUrl();
+
+  if (globalForPrisma.prisma) {
+    return globalForPrisma.prisma;
+  }
+
+  const client = new PrismaClient({
+    datasourceUrl,
     log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
   });
 
-if (process.env.NODE_ENV !== "production") {
-  globalForPrisma.prisma = prisma;
+  if (process.env.NODE_ENV !== "production") {
+    globalForPrisma.prisma = client;
+  }
+
+  return client;
 }
+
+export const prisma: PrismaClient = new Proxy({} as PrismaClient, {
+  get(_target, prop, receiver) {
+    const client = getPrismaClient();
+    const value = Reflect.get(client, prop, receiver);
+    return typeof value === "function" ? value.bind(client) : value;
+  },
+});

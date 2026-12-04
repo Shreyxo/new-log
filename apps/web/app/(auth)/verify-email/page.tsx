@@ -2,6 +2,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { AuthError, verifyEmail } from "@/lib/services/auth";
 import { VerifyEmailView } from "@/components/auth/verify-email-view";
 
+export const dynamic = "force-dynamic";
 export const metadata = { title: "Verify email — Digital BE Log Book" };
 
 export default async function VerifyEmailPage({

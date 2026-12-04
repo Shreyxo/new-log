@@ -18,54 +18,71 @@ const sessionSchema = z.object({
 });
 
 /**
- * Returns the set of explicitly trusted origins.
- * Arbitrary Host headers are never trusted.
+ * Normalizes a configured origin string into a lowercase HTTP(S) origin.
+ * Rejects wildcards, whitespace, malformed URLs, and non-HTTP(S) schemes.
  */
-function getTrustedOrigins(req?: Request): Set<string> {
-  const trusted = new Set<string>();
-
-  if (req) {
-    const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
-    if (host) {
-      trusted.add(`https://${host}`.toLowerCase());
-      trusted.add(`http://${host}`.toLowerCase());
-    }
+function normalizeConfiguredOrigin(
+  raw: string | undefined,
+  options: { allowBareHost?: boolean; forceHttps?: boolean } = {},
+): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed || trimmed.includes("*") || /\s/.test(trimmed)) {
+    return null;
   }
 
-  // Pre-configured project domains
-  trusted.add("https://be-log-8f474.web.app");
-  trusted.add("https://be-log-8f474.firebaseapp.com");
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed);
+  if (!hasScheme && !options.allowBareHost) {
+    return null;
+  }
 
-  const envUrls = [
-    process.env.NEXTAUTH_URL,
-    process.env.APP_URL,
-    process.env.VERCEL_PROJECT_PRODUCTION_URL
-      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
-      : undefined,
-    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : undefined,
-  ];
-
-  for (const raw of envUrls) {
-    if (raw) {
-      try {
-        const parsed = new URL(raw.startsWith("http") ? raw : `https://${raw}`);
-        trusted.add(parsed.origin.toLowerCase());
-      } catch {}
+  try {
+    const candidate = hasScheme ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
     }
+    if (options.forceHttps && parsed.protocol === "http:") {
+      parsed.protocol = "https:";
+    }
+    if (!parsed.origin || parsed.origin === "null") {
+      return null;
+    }
+    return parsed.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns the set of explicitly trusted origins for the active environment.
+ * Never trusts arbitrary Host headers or hardcodes production origins.
+ */
+function getTrustedOrigins(): Set<string> {
+  const trusted = new Set<string>();
+
+  const nextAuthOrigin = normalizeConfiguredOrigin(process.env.NEXTAUTH_URL);
+  if (nextAuthOrigin) {
+    trusted.add(nextAuthOrigin);
+  }
+
+  const vercelOrigin = normalizeConfiguredOrigin(process.env.VERCEL_URL, {
+    allowBareHost: true,
+    forceHttps: true,
+  });
+  if (vercelOrigin) {
+    trusted.add(vercelOrigin);
   }
 
   if (process.env.ALLOWED_ORIGINS) {
-    for (const origin of process.env.ALLOWED_ORIGINS.split(",")) {
-      const trimmed = origin.trim();
-      if (trimmed) {
-        try {
-          trusted.add(new URL(trimmed).origin.toLowerCase());
-        } catch {}
+    for (const rawOrigin of process.env.ALLOWED_ORIGINS.split(",")) {
+      const normalized = normalizeConfiguredOrigin(rawOrigin);
+      if (normalized) {
+        trusted.add(normalized);
       }
     }
   }
 
-  if (process.env.NODE_ENV !== "production") {
+  if (process.env.NODE_ENV === "development") {
     trusted.add("http://localhost:3000");
     trusted.add("http://127.0.0.1:3000");
     trusted.add("http://localhost:4000");
@@ -75,27 +92,23 @@ function getTrustedOrigins(req?: Request): Set<string> {
   return trusted;
 }
 
+function parseRequestHeaderOrigin(rawHeader: string): string | null {
+  return normalizeConfiguredOrigin(rawHeader);
+}
+
 function isOriginAllowed(req: Request): boolean {
   const origin = req.headers.get("origin");
   const referer = req.headers.get("referer");
-  const trustedOrigins = getTrustedOrigins(req);
+  const trustedOrigins = getTrustedOrigins();
 
-  if (origin) {
-    try {
-      const parsedOrigin = new URL(origin).origin.toLowerCase();
-      return trustedOrigins.has(parsedOrigin);
-    } catch {
-      return false;
-    }
+  if (origin !== null) {
+    const parsedOrigin = parseRequestHeaderOrigin(origin);
+    return parsedOrigin !== null && trustedOrigins.has(parsedOrigin);
   }
 
-  if (referer) {
-    try {
-      const parsedReferer = new URL(referer).origin.toLowerCase();
-      return trustedOrigins.has(parsedReferer);
-    } catch {
-      return false;
-    }
+  if (referer !== null) {
+    const parsedReferer = parseRequestHeaderOrigin(referer);
+    return parsedReferer !== null && trustedOrigins.has(parsedReferer);
   }
 
   if (process.env.NODE_ENV === "production") {

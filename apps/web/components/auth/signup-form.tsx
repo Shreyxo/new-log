@@ -5,15 +5,34 @@ import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { createUserWithEmailAndPassword, signInWithEmailAndPassword, sendEmailVerification, deleteUser } from "firebase/auth";
-import { auth } from "@/lib/firebase";
+import { signIn, signOut, getSession } from "next-auth/react";
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendEmailVerification,
+  deleteUser,
+  reload,
+  signOut as firebaseSignOut,
+} from "firebase/auth";
+import {
+  auth,
+  clearFirebaseSession,
+  getActionCodeSettings,
+  mapFirebaseAuthError,
+  syncFirebaseSession,
+} from "@/lib/firebase";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/auth/password-input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { signUpFirebaseAction, resendVerificationAction } from "@/lib/actions/auth";
+import {
+  signUpFirebaseAction,
+  resendVerificationAction,
+  syncEmailVerificationAction,
+} from "@/lib/actions/auth";
 import { signupSchema } from "@/lib/validation/auth";
+import { homeForRole } from "@/lib/roles";
 
 type SignupValues = z.infer<typeof signupSchema>;
 
@@ -22,7 +41,10 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
   const [done, setDone] = useState<{ verificationUrl?: string; message?: string } | null>(null);
   const [registeredEmail, setRegisteredEmail] = useState<string>("");
   const [isResending, setIsResending] = useState(false);
+  const [isCheckingVerification, setIsCheckingVerification] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
   const [resendStatus, setResendStatus] = useState<string | null>(null);
+  const [resendError, setResendError] = useState<string | null>(null);
   const [resendDevUrl, setResendDevUrl] = useState<string | null>(null);
   const [cooldown, setCooldown] = useState(0);
 
@@ -35,30 +57,45 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
     defaultValues: { name: "", email: "", rollNo: "", mobile: "", password: "" },
   });
 
+  function startCooldown(seconds = 60) {
+    setCooldown(seconds);
+    const timer = setInterval(() => {
+      setCooldown((prev) => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+  }
+
   async function handleResendVerification() {
     if (!registeredEmail) return;
     setIsResending(true);
     setResendStatus(null);
+    setResendError(null);
     setResendDevUrl(null);
 
     try {
-      if (auth.currentUser && auth.currentUser.email === registeredEmail) {
-        await sendEmailVerification(auth.currentUser);
-        setResendStatus("A new verification link has been sent to your email.");
-        setCooldown(60);
-        const timer = setInterval(() => {
-          setCooldown((prev) => {
-            if (prev <= 1) {
-              clearInterval(timer);
-              return 0;
-            }
-            return prev - 1;
-          });
-        }, 1000);
+      if (auth.currentUser && auth.currentUser.email?.toLowerCase() === registeredEmail.toLowerCase()) {
+        await sendEmailVerification(auth.currentUser, getActionCodeSettings("/verify-email"));
+        setResendStatus("A new verification email has been sent. Please check your inbox.");
+        startCooldown(60);
         setIsResending(false);
         return;
       }
     } catch (fbResendErr) {
+      const code =
+        typeof fbResendErr === "object" && fbResendErr !== null && "code" in fbResendErr
+          ? String((fbResendErr as { code?: unknown }).code ?? "")
+          : "";
+      if (code === "auth/too-many-requests") {
+        setResendError(mapFirebaseAuthError(fbResendErr));
+        startCooldown(60);
+        setIsResending(false);
+        return;
+      }
       console.warn("[AUTH] Client sendEmailVerification failed, falling back to server action:", fbResendErr);
     }
 
@@ -66,69 +103,119 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
     setIsResending(false);
 
     if (result.success) {
-      setResendStatus("A new verification link has been sent to your email.");
-      if (result.data.verificationUrl) {
-        setResendDevUrl(result.data.verificationUrl);
+      if (result.data.alreadyVerified) {
+        setResendStatus("Your email is already verified. Click 'I have verified my email' below to continue.");
+      } else {
+        setResendStatus("A new verification email has been sent. Please check your inbox.");
+        if (result.data.verificationUrl) {
+          setResendDevUrl(result.data.verificationUrl);
+        }
+        startCooldown(60);
       }
-      setCooldown(60);
-      const timer = setInterval(() => {
-        setCooldown((prev) => {
-          if (prev <= 1) {
-            clearInterval(timer);
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
     } else {
-      setResendStatus(result.error);
+      setResendError(result.error);
+    }
+  }
+
+  async function handleVerifyAgain() {
+    setIsCheckingVerification(true);
+    setResendError(null);
+    setResendStatus(null);
+
+    try {
+      if (!auth.currentUser) {
+        setResendError("Please sign in on the login page after verifying your email.");
+        return;
+      }
+
+      await reload(auth.currentUser);
+      if (!auth.currentUser.emailVerified) {
+        setResendError("Your email is not verified yet. Please click the verification link in your inbox first.");
+        return;
+      }
+
+      const idToken = await auth.currentUser.getIdToken(true);
+      const syncRes = await syncEmailVerificationAction(idToken);
+      if (!syncRes.success) {
+        setResendError(syncRes.error);
+        return;
+      }
+
+      const loginRes = await signIn("credentials", { idToken, redirect: false });
+      if (loginRes?.error) {
+        setResendError("Email verified! Please sign in on the login page to continue.");
+        return;
+      }
+
+      await syncFirebaseSession(idToken);
+      const session = await getSession();
+      const destination = session?.user?.role ? homeForRole(session.user.role) : "/student";
+      window.location.href = destination === "/login" ? "/student" : destination;
+    } catch (err) {
+      setResendError(mapFirebaseAuthError(err, "Could not verify status. Please try signing in."));
+    } finally {
+      setIsCheckingVerification(false);
+    }
+  }
+
+  async function handleSignOut() {
+    setIsSigningOut(true);
+    try {
+      await Promise.allSettled([
+        firebaseSignOut(auth).catch(() => undefined),
+        clearFirebaseSession().catch(() => undefined),
+        signOut({ redirect: false }).catch(() => undefined),
+      ]);
+    } finally {
+      window.location.href = "/login";
     }
   }
 
   async function onSubmit(values: SignupValues) {
     setFormError(null);
     setResendStatus(null);
+    setResendError(null);
 
-    // 1. Create account using Firebase client SDK
+    // 1. Create account using Firebase client SDK (or safely recover orphaned Firebase account)
     let userCredential;
     let isRecoveredAccount = false;
     try {
       userCredential = await createUserWithEmailAndPassword(auth, values.email, values.password);
-    } catch (fbError: any) {
-      if (fbError?.code === "auth/email-already-in-use") {
-        // FIX 7: Orphaned account recovery.
-        // If profile creation previously failed or was interrupted, verify credentials against existing Firebase user.
+    } catch (fbError: unknown) {
+      const code =
+        typeof fbError === "object" && fbError !== null && "code" in fbError
+          ? String((fbError as { code?: unknown }).code ?? "")
+          : "";
+      if (code === "auth/email-already-in-use") {
+        // Orphaned account recovery: if Firebase user exists from a failed prior signup attempt,
+        // require matching credentials before continuing PostgreSQL registration.
         try {
           userCredential = await signInWithEmailAndPassword(auth, values.email, values.password);
           isRecoveredAccount = true;
-        } catch (recoverErr) {
-          // Authentication failed: the account exists with different credentials.
+        } catch {
           setFormError("An account with this email already exists. Please sign in or use a different email.");
           return;
         }
-      } else if (fbError?.code === "auth/weak-password") {
-        setFormError("Password is too weak. Please use at least 8 characters.");
-        return;
       } else {
-        setFormError(fbError?.message || "Failed to create account. Please try again.");
+        setFormError(mapFirebaseAuthError(fbError, "Failed to create account. Please try again."));
         return;
       }
     }
 
-    // 2. Send Firebase email verification if newly created
-    if (!isRecoveredAccount) {
+    // 2. Send Firebase email verification when required and not yet verified
+    if (verificationRequired && (!isRecoveredAccount || !userCredential.user.emailVerified)) {
       try {
-        await sendEmailVerification(userCredential.user);
+        await sendEmailVerification(userCredential.user, getActionCodeSettings("/verify-email"));
       } catch (emailErr) {
         console.warn("[AUTH] Firebase sendEmailVerification error:", emailErr);
       }
     }
 
-    // 3. Send Firebase ID token and profile data to backend
+    // 3. Send Firebase ID token and profile data to backend to create/link PostgreSQL student row
     let idToken: string;
     try {
       idToken = await userCredential.user.getIdToken();
-    } catch (tokenErr) {
+    } catch {
       setFormError("Failed to authenticate account. Please try signing in.");
       return;
     }
@@ -141,8 +228,8 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
     });
 
     if (!result.success) {
-      // 4. Safe cleanup on backend failure (e.g. duplicate roll number or invalid domain)
-      // Only delete newly created accounts, never delete previously established recovered accounts!
+      // Safe cleanup on backend failure (e.g. duplicate roll number or invalid domain).
+      // Only delete newly created accounts, never pre-existing recovered accounts.
       if (!isRecoveredAccount) {
         try {
           await deleteUser(userCredential.user);
@@ -163,14 +250,28 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
       <div className="space-y-4">
         <Alert>
           <AlertDescription>
-            {verificationRequired
-              ? done.message || "Your account has been created. Please check your email to verify your account."
-              : "Your account has been created. You can sign in right away."}
+            {verificationRequired ? (
+              <span>
+                Your account for <span className="font-semibold">{registeredEmail}</span> has been created. Please check
+                your inbox and click the verification link before signing in.
+              </span>
+            ) : (
+              "Your account has been created. You can sign in right away."
+            )}
           </AlertDescription>
         </Alert>
 
         {verificationRequired ? (
           <div className="space-y-2">
+            <Button
+              type="button"
+              onClick={handleVerifyAgain}
+              disabled={isCheckingVerification}
+              className="w-full"
+            >
+              {isCheckingVerification ? "Checking verification…" : "I have verified my email"}
+            </Button>
+
             <p className="text-xs text-muted-foreground">
               Didn&apos;t receive the email? Check your spam folder or click below to resend.
             </p>
@@ -197,6 +298,12 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
           </Alert>
         ) : null}
 
+        {resendError ? (
+          <Alert variant="destructive">
+            <AlertDescription>{resendError}</AlertDescription>
+          </Alert>
+        ) : null}
+
         {done.verificationUrl || resendDevUrl ? (
           <Alert>
             <AlertDescription>
@@ -208,9 +315,20 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
           </Alert>
         ) : null}
 
-        <Button asChild className="w-full">
-          <Link href="/login">Go to sign in</Link>
-        </Button>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <Button asChild variant="outline" className="w-full">
+            <Link href="/login">Go to sign in</Link>
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={handleSignOut}
+            disabled={isSigningOut}
+            className="w-full"
+          >
+            {isSigningOut ? "Signing out…" : "Log out"}
+          </Button>
+        </div>
       </div>
     );
   }

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Arimo, Tinos } from "next/font/google";
+import { FirebaseSessionSync } from "@/components/auth/firebase-session-sync";
 import "./globals.css";
 
 /**
@@ -39,7 +40,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className={`${serif.variable} ${sansTitle.variable}`}>{children}</body>
+      <body className={`${serif.variable} ${sansTitle.variable}`}>
+        <FirebaseSessionSync />
+        {children}
+      </body>
     </html>
   );
 }

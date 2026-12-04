@@ -1,13 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { confirmPasswordReset } from "firebase/auth";
-import { auth } from "@/lib/firebase";
+import { confirmPasswordReset, verifyPasswordResetCode } from "firebase/auth";
+import { auth, mapFirebaseAuthError } from "@/lib/firebase";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/auth/password-input";
@@ -33,6 +33,8 @@ export function ResetPasswordForm({ token, oobCode }: { token?: string; oobCode?
   const router = useRouter();
   const [formError, setFormError] = useState<string | null>(null);
   const [doneMessage, setDoneMessage] = useState<string | null>(null);
+  const [isValidatingCode, setIsValidatingCode] = useState(Boolean(oobCode));
+  const [codeInvalid, setCodeInvalid] = useState(false);
 
   const {
     register,
@@ -43,26 +45,47 @@ export function ResetPasswordForm({ token, oobCode }: { token?: string; oobCode?
     defaultValues: { password: "", confirm: "" },
   });
 
+  useEffect(() => {
+    let cancelled = false;
+    if (!oobCode) return;
+
+    verifyPasswordResetCode(auth, oobCode)
+      .then(() => {
+        if (!cancelled) {
+          setIsValidatingCode(false);
+          setCodeInvalid(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setIsValidatingCode(false);
+          setCodeInvalid(true);
+          setFormError(
+            mapFirebaseAuthError(err, "This password reset link is invalid or has expired. Please request a new link."),
+          );
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [oobCode]);
+
   async function onSubmit(values: Values) {
     setFormError(null);
 
-    // Option 1: Firebase password reset via oobCode (Section 10)
+    // Option 1: Firebase password reset via oobCode
     if (oobCode) {
       try {
+        await verifyPasswordResetCode(auth, oobCode);
         await confirmPasswordReset(auth, oobCode, values.password);
-        setDoneMessage("Password reset successfully via Firebase. Redirecting you to sign in…");
+        setDoneMessage("Password reset successfully. Redirecting you to sign in…");
         setTimeout(() => router.push("/login"), 2000);
         return;
-      } catch (fbErr: any) {
-        if (fbErr?.code === "auth/invalid-action-code") {
-          setFormError("This password reset link is invalid or has expired. Please request a new link.");
-          return;
-        }
-        if (fbErr?.code === "auth/weak-password") {
-          setFormError("Password is too weak. Please use at least 8 characters.");
-          return;
-        }
-        setFormError(fbErr?.message || "Failed to reset password. Please request a new link.");
+      } catch (fbErr: unknown) {
+        setFormError(
+          mapFirebaseAuthError(fbErr, "Failed to reset password. Please request a new link."),
+        );
         return;
       }
     }
@@ -82,6 +105,14 @@ export function ResetPasswordForm({ token, oobCode }: { token?: string; oobCode?
     setFormError("Missing reset token or code. Please request a new reset link.");
   }
 
+  if (isValidatingCode) {
+    return (
+      <Alert>
+        <AlertDescription>Validating your password reset link…</AlertDescription>
+      </Alert>
+    );
+  }
+
   if (doneMessage) {
     return (
       <div className="space-y-4">
@@ -90,6 +121,19 @@ export function ResetPasswordForm({ token, oobCode }: { token?: string; oobCode?
         </Alert>
         <Button asChild className="w-full">
           <Link href="/login">Go to sign in</Link>
+        </Button>
+      </div>
+    );
+  }
+
+  if (codeInvalid) {
+    return (
+      <div className="space-y-4">
+        <Alert variant="destructive">
+          <AlertDescription>{formError || "This password reset link is invalid or has expired."}</AlertDescription>
+        </Alert>
+        <Button asChild variant="outline" className="w-full">
+          <Link href="/forgot-password">Request a new reset link</Link>
         </Button>
       </div>
     );

@@ -24,6 +24,7 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "node scripts/migrate-deploy.js",
+    "db:deploy:staging": "node scripts/migrate-deploy.js --staging",
     "db:seed": "tsx prisma/seed.ts",
     "hod:upsert": "node scripts/upsert-hod.js",
     "storage:migrate-private": "tsx scripts/migrate-uploads-to-private.ts",

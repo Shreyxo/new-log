@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import * as firebaseAdminModule from "@/lib/firebase-admin";
 import * as apiFirebaseAdminModule from "../apps/api/src/firebase-admin";
 import { getFirebaseSessionUser } from "@/lib/session";
-import { POST, DELETE } from "@/app/api/auth/session/route";
+import { POST, DELETE } from "@/app/api/auth/firebase-session/route";
 import {
   initSessionSync,
   syncFirebaseSession,

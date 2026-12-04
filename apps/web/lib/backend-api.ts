@@ -14,14 +14,59 @@ export class BackendApiError extends Error {
   }
 }
 
-function internalToken(userId: string): string {
-  const raw =
-    process.env.API_INTERNAL_SECRET?.trim() ||
-    "ac4c6719ebe8431a9cdf0828e8541d72080ae074eb2c4c6c9757d6c40020db80e7569048d565488fa425322c3528805e7454b536a96a406dbda0793c5cc99c8c";
+export function getApiInternalSecret(): string {
+  const raw = process.env.API_INTERNAL_SECRET?.trim() ?? "";
   const secret = raw.replace(/^["']|["']$/g, "").trim();
   if (!secret || secret.length < 32) {
-    throw new Error("API_INTERNAL_SECRET must contain at least 32 characters.");
+    throw new BackendApiError(
+      "API_INTERNAL_SECRET is missing or shorter than 32 characters. Configure a strong shared secret.",
+      "API_NOT_CONFIGURED",
+      500,
+    );
   }
+  return secret;
+}
+
+export function getBackendBaseUrl(): string {
+  const configuredUrl = (
+    process.env.API_SERVICE_URL ||
+    process.env.API_BASE_URL ||
+    process.env.NEXT_PUBLIC_API_URL ||
+    ""
+  ).trim();
+
+  if (!configuredUrl) {
+    throw new BackendApiError(
+      "Missing backend API URL. Set API_BASE_URL (or API_SERVICE_URL / NEXT_PUBLIC_API_URL) explicitly; refusing to fall back to a hardcoded endpoint.",
+      "API_NOT_CONFIGURED",
+      500,
+    );
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(configuredUrl);
+  } catch {
+    throw new BackendApiError(
+      "Configured backend API URL is invalid.",
+      "API_NOT_CONFIGURED",
+      500,
+    );
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new BackendApiError(
+      "Configured backend API URL must use http or https.",
+      "API_NOT_CONFIGURED",
+      500,
+    );
+  }
+
+  return parsed.toString().replace(/\/$/, "");
+}
+
+function internalToken(userId: string): string {
+  const secret = getApiInternalSecret();
   const payload = Buffer.from(
     JSON.stringify({ sub: userId, aud: "be-logbook-api", exp: Math.floor(Date.now() / 1000) + 60 }),
   ).toString("base64url");
@@ -30,24 +75,14 @@ function internalToken(userId: string): string {
 }
 
 async function backendFetch<T>(userId: string, path: string, init: RequestInit = {}): Promise<T> {
-  const isProd = process.env.NODE_ENV === "production";
-  const configuredUrl = (process.env.API_SERVICE_URL || process.env.API_BASE_URL || "").trim();
-  const baseUrl = configuredUrl || (isProd ? "https://be-logbook-api.onrender.com" : "http://127.0.0.1:4000");
-
-  if (!baseUrl) {
-    throw new BackendApiError(
-      "API_BASE_URL is not configured in Vercel environment variables. Please add API_BASE_URL pointing to your Render service URL (e.g. https://your-service.onrender.com).",
-      "API_NOT_CONFIGURED",
-      500,
-    );
-  }
+  const baseUrl = getBackendBaseUrl();
 
   const headers = new Headers(init.headers);
   headers.set("authorization", `Bearer ${internalToken(userId)}`);
   if (init.body && !headers.has("content-type")) {
     headers.set("content-type", "application/json");
   }
-  const baseWithSlash = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
+  const baseWithSlash = `${baseUrl}/`;
   const relativePath = path.startsWith("/") ? path.slice(1) : path;
   const targetUrl = new URL(relativePath, baseWithSlash);
 
@@ -59,9 +94,9 @@ async function backendFetch<T>(userId: string, path: string, init: RequestInit =
       headers,
     });
   } catch (error) {
-    console.error(`[backend-api] fetch failed to ${targetUrl.toString()}:`, error);
+    console.error(`[backend-api] fetch failed to ${targetUrl.origin}${targetUrl.pathname}:`, error);
     throw new BackendApiError(
-      `Could not reach backend API at ${baseUrl}. Please verify your Render service is Live and reachable.`,
+      `Could not reach backend API at ${baseUrl}. Please verify the backend service is running and reachable.`,
       "BACKEND_UNREACHABLE",
       502,
     );

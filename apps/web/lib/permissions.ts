@@ -1,6 +1,7 @@
 import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
 import { authOptions } from "@/lib/auth";
+import { isAuthDisabled } from "@/lib/auth-env";
 import { homeForRole, isRole, type Role } from "@/lib/roles";
 import { getFirebaseSessionUser } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
@@ -49,8 +50,8 @@ export async function getCurrentUser(): Promise<CurrentUser | null> {
     console.warn("[AUTH] getFirebaseSessionUser error:", err);
   }
 
-  // Development / test bypass when authentication is disabled
-  if (process.env.DISABLE_AUTH === "true") {
+  // Development / test bypass when authentication is disabled (never active in production)
+  if (isAuthDisabled()) {
     return {
       id: "cmvtzb1is0000z7zinbrgfzae",
       name: "Dr.Rama Gaikwad",
@@ -66,7 +67,7 @@ export async function getCurrentUser(): Promise<CurrentUser | null> {
 export async function requireUser(): Promise<CurrentUser> {
   const user = await getCurrentUser();
   if (!user) {
-    if (process.env.DISABLE_AUTH === "true") {
+    if (isAuthDisabled()) {
       return {
         id: "cmvtzb1is0000z7zinbrgfzae",
         name: "Dr.Rama Gaikwad",
@@ -84,7 +85,7 @@ export async function requireRole(roles: Role | Role[]): Promise<CurrentUser> {
   const allowed = Array.isArray(roles) ? roles : [roles];
   const user = await requireUser();
   if (!allowed.includes(user.role)) {
-    if (process.env.DISABLE_AUTH === "true") {
+    if (isAuthDisabled()) {
       const targetRole = allowed[0];
       try {
         const match = await prisma.user.findFirst({

@@ -1,24 +1,116 @@
-import { initializeApp, getApps, getApp } from "firebase/app";
-import { getAuth, onIdTokenChanged, type User } from "firebase/auth";
+import { initializeApp, getApps, getApp, type FirebaseApp } from "firebase/app";
+import { getAuth, onIdTokenChanged, type ActionCodeSettings, type Auth, type User } from "firebase/auth";
 
-const firebaseConfig = {
-  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "AIzaSyCFnHQeyTE2EoejzTgDwAZ1rVsD_fH5Ak",
-  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || "be-log-8f474.firebaseapp.com",
-  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || "be-log-8f474",
-  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || "be-log-8f474.firebasestorage.app",
-  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || "552102045258",
-  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || "1:552102045258:web:829bb3ddfe92519a0f28b3",
+export type FirebaseClientConfig = {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  appId: string;
 };
 
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+/**
+ * Reads and validates all six required NEXT_PUBLIC_FIREBASE_* environment variables.
+ * Uses static property access so Next.js inlines client env vars at build time.
+ * Never falls back to any hardcoded or production Firebase project configuration.
+ */
+export function getFirebaseClientConfig(): FirebaseClientConfig {
+  const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY?.trim();
+  const authDomain = process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN?.trim();
+  const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim();
+  const storageBucket = process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET?.trim();
+  const messagingSenderId = process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID?.trim();
+  const appId = process.env.NEXT_PUBLIC_FIREBASE_APP_ID?.trim();
 
-export const auth = (() => {
-  try {
-    return getAuth(app);
-  } catch (err) {
-    console.warn("[FIREBASE] getAuth initialization error (bypassed for build/prerender):", err);
-    return {} as ReturnType<typeof getAuth>;
+  const missing: string[] = [];
+  if (!apiKey) missing.push("NEXT_PUBLIC_FIREBASE_API_KEY");
+  if (!authDomain) missing.push("NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN");
+  if (!projectId) missing.push("NEXT_PUBLIC_FIREBASE_PROJECT_ID");
+  if (!storageBucket) missing.push("NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET");
+  if (!messagingSenderId) missing.push("NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID");
+  if (!appId) missing.push("NEXT_PUBLIC_FIREBASE_APP_ID");
+
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing required Firebase client environment variable(s): ${missing.join(", ")}. Refusing to fall back to any default or production Firebase project.`,
+    );
   }
+
+  return {
+    apiKey: apiKey!,
+    authDomain: authDomain!,
+    projectId: projectId!,
+    storageBucket: storageBucket!,
+    messagingSenderId: messagingSenderId!,
+    appId: appId!,
+  };
+}
+
+function hasAllClientVars(): boolean {
+  return Boolean(
+    process.env.NEXT_PUBLIC_FIREBASE_API_KEY?.trim() &&
+      process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN?.trim() &&
+      process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim() &&
+      process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET?.trim() &&
+      process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID?.trim() &&
+      process.env.NEXT_PUBLIC_FIREBASE_APP_ID?.trim(),
+  );
+}
+
+let cachedApp: FirebaseApp | null = null;
+let cachedAuth: Auth | null = null;
+
+export function getFirebaseApp(): FirebaseApp {
+  if (cachedApp) return cachedApp;
+  const config = getFirebaseClientConfig();
+  const existing = getApps().find((a) => a.options.projectId === config.projectId);
+  if (existing) {
+    cachedApp = existing;
+    return existing;
+  }
+  if (getApps().length > 0) {
+    const active = getApp();
+    if (active.options.projectId && active.options.projectId !== config.projectId) {
+      throw new Error(
+        `Firebase client project mismatch: initialized app (${active.options.projectId}) does not match NEXT_PUBLIC_FIREBASE_PROJECT_ID (${config.projectId}).`,
+      );
+    }
+    cachedApp = active;
+    return active;
+  }
+  cachedApp = initializeApp(config);
+  return cachedApp;
+}
+
+export function getFirebaseAuth(): Auth {
+  if (cachedAuth) return cachedAuth;
+  const appInstance = getFirebaseApp();
+  cachedAuth = getAuth(appInstance);
+  return cachedAuth;
+}
+
+export const auth: Auth = (() => {
+  if (typeof window !== "undefined" || hasAllClientVars()) {
+    return getFirebaseAuth();
+  }
+
+  // Defer failure on server/test module import when client env vars are absent,
+  // while still failing fast with a clear config error if any auth operation runs.
+  return new Proxy({} as Auth, {
+    get(_target, prop) {
+      const realAuth = getFirebaseAuth();
+      const value = Reflect.get(realAuth, prop, realAuth);
+      return typeof value === "function" ? value.bind(realAuth) : value;
+    },
+  });
+})();
+
+const app: FirebaseApp | undefined = (() => {
+  if (typeof window !== "undefined" || hasAllClientVars()) {
+    return getFirebaseApp();
+  }
+  return undefined;
 })();
 
 // Synchronization state management
@@ -97,6 +189,45 @@ export async function clearFirebaseSession(): Promise<boolean> {
   }
 }
 
+export function getActionCodeSettings(
+  path: "/verify-email" | "/reset-password" | "/auth/action",
+): ActionCodeSettings | undefined {
+  if (typeof window === "undefined") return undefined;
+  return {
+    url: `${window.location.origin}${path}`,
+    handleCodeInApp: false,
+  };
+}
+
+const FIREBASE_ERROR_MESSAGES: Record<string, string> = {
+  "auth/email-already-in-use": "An account with this email already exists. Please sign in or use a different email.",
+  "auth/invalid-email": "Please enter a valid email address.",
+  "auth/weak-password": "Password is too weak. Please use at least 8 characters.",
+  "auth/too-many-requests": "Too many attempts. Please wait a few minutes and try again.",
+  "auth/network-request-failed": "Network error while contacting authentication service. Please check your connection and try again.",
+  "auth/invalid-credential": "Could not sign you in. Check your email and password.",
+  "auth/wrong-password": "Could not sign you in. Check your email and password.",
+  "auth/user-not-found": "No account found with this email address.",
+  "auth/user-disabled": "This account has been deactivated. Please contact your HOD.",
+  "auth/invalid-action-code": "This link is invalid or has already been used.",
+  "auth/expired-action-code": "This link has expired. Please request a new one.",
+  "auth/api-key-not-valid": "Firebase authentication is misconfigured (invalid API key). Please contact the administrator.",
+  "auth/unauthorized-domain": "This domain is not authorized for Firebase authentication.",
+};
+
+export function mapFirebaseAuthError(error: unknown, fallback = "Authentication request failed. Please try again."): string {
+  const code = typeof error === "object" && error !== null && "code" in error
+    ? String((error as { code?: unknown }).code ?? "")
+    : "";
+  if (code && FIREBASE_ERROR_MESSAGES[code]) {
+    return FIREBASE_ERROR_MESSAGES[code];
+  }
+  if (error instanceof Error && error.message && !error.message.startsWith("Firebase:")) {
+    return error.message;
+  }
+  return fallback;
+}
+
 /**
  * Listens to client auth state and token changes, keeping the server session cookie in sync.
  * Guarantees singleton listener initialization and provides clean unsubscribe.
@@ -107,24 +238,33 @@ export function initSessionSync(): () => void {
     return sessionSyncUnsubscribe;
   }
 
-  const unsubscribe = onIdTokenChanged(auth, async (user: User | null) => {
-    if (isSigningOut) {
-      return;
-    }
+  let unsubscribe: () => void = () => {};
+  try {
+    const firebaseAuth = getFirebaseAuth();
+    unsubscribe = onIdTokenChanged(firebaseAuth, async (user: User | null) => {
+      if (isSigningOut) {
+        return;
+      }
 
-    if (user) {
-      try {
-        const idToken = await user.getIdToken();
-        await syncFirebaseSession(idToken);
-      } catch (err) {
-        console.warn("[AUTH] Failed to get refreshed ID token for session sync:", err);
+      if (user) {
+        if (!user.emailVerified) {
+          return;
+        }
+        try {
+          const idToken = await user.getIdToken();
+          await syncFirebaseSession(idToken);
+        } catch (err) {
+          console.warn("[AUTH] Failed to get refreshed ID token for session sync:", err);
+        }
+      } else {
+        if (lastSyncedIdToken !== null) {
+          await clearFirebaseSession();
+        }
       }
-    } else {
-      if (lastSyncedIdToken !== null) {
-        await clearFirebaseSession();
-      }
-    }
-  });
+    });
+  } catch (err) {
+    console.warn("[AUTH] Could not register Firebase session sync listener:", err);
+  }
 
   sessionSyncUnsubscribe = () => {
     unsubscribe();
@@ -146,6 +286,8 @@ export function resetSessionSyncForTesting(): void {
   lastSyncedIdToken = null;
   activeSyncPromise = null;
   isSigningOut = false;
+  cachedApp = null;
+  cachedAuth = null;
 }
 
 export default app;

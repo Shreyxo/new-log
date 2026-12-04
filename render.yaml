@@ -29,6 +29,8 @@ services:
         sync: false
       - key: FIREBASE_PRIVATE_KEY
         sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_KEY
+        sync: false
       - key: API_INTERNAL_SECRET
         sync: false
       - key: API_ALLOWED_ORIGINS
@@ -62,4 +64,16 @@ services:
       - key: REQUIRE_EMAIL_VERIFICATION
         sync: false
       - key: ALLOWED_EMAIL_DOMAIN
+        sync: false
+      - key: UPLOAD_PROVIDER
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_BUCKET
+        sync: false
+      - key: SUPABASE_PRIVATE_BUCKET
+        sync: false
+      - key: SUPABASE_PDF_BUCKET
         sync: false

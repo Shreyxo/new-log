@@ -30,7 +30,9 @@ export async function signUpAction(
   input: unknown,
 ): Promise<ActionResult<{ userId: string; verificationUrl?: string; message: string }>> {
   const ip = clientIp();
-  const limit = await rateLimit(`signup:${ip}`, RATE_LIMITS.signup.limit, RATE_LIMITS.signup.windowMs);
+  const limit = await rateLimit(`signup:${ip}`, RATE_LIMITS.signup.limit, RATE_LIMITS.signup.windowMs, {
+    sensitive: true,
+  });
   if (!limit.ok) {
     return { success: false, error: "Too many sign-up attempts. Please try again later." };
   }
@@ -47,7 +49,9 @@ export async function signUpFirebaseAction(
   input: unknown,
 ): Promise<ActionResult<{ userId: string; message: string }>> {
   const ip = clientIp();
-  const limit = await rateLimit(`signup:${ip}`, RATE_LIMITS.signup.limit, RATE_LIMITS.signup.windowMs);
+  const limit = await rateLimit(`signup:${ip}`, RATE_LIMITS.signup.limit, RATE_LIMITS.signup.windowMs, {
+    sensitive: true,
+  });
   if (!limit.ok) {
     return { success: false, error: "Too many sign-up attempts. Please try again later." };
   }
@@ -68,6 +72,7 @@ export async function syncEmailVerificationAction(
     `sync-verify:${ip}`,
     RATE_LIMITS.resendVerification.limit,
     RATE_LIMITS.resendVerification.windowMs,
+    { sensitive: true },
   );
   if (!limit.ok) {
     return { success: false, error: "Too many verification requests. Please try again later." };
@@ -89,6 +94,7 @@ export async function resendVerificationAction(
     `resend-verify:${ip}`,
     RATE_LIMITS.resendVerification.limit,
     RATE_LIMITS.resendVerification.windowMs,
+    { sensitive: true },
   );
   if (!limit.ok) {
     return { success: false, error: "Too many verification requests. Please try again later." };
@@ -110,6 +116,7 @@ export async function requestPasswordResetAction(
     `reset:${ip}`,
     RATE_LIMITS.passwordReset.limit,
     RATE_LIMITS.passwordReset.windowMs,
+    { sensitive: true },
   );
   if (!limit.ok) {
     return { success: false, error: "Too many requests. Please try again later." };
@@ -128,6 +135,7 @@ export async function resetPasswordAction(input: unknown): Promise<ActionResult<
     `reset-complete:${clientIp()}`,
     RATE_LIMITS.passwordReset.limit,
     RATE_LIMITS.passwordReset.windowMs,
+    { sensitive: true },
   );
   if (!limit.ok) {
     return { success: false, error: "Too many requests. Please try again later." };

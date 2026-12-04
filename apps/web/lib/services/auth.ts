@@ -1,7 +1,9 @@
 import { BackendApiError, backendSystemApi } from "@/lib/backend-api";
+import { isFirebaseAdminConfigured, verifyFirebaseIdToken } from "@/lib/firebase-admin";
 import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
 import type { Role } from "@/lib/constants";
+import { isRole } from "@/lib/roles";
 
 /** Typed, user-safe failure surfaced by server actions. */
 export class AuthError extends Error {
@@ -120,6 +122,10 @@ export async function authenticate(email: string, password: string): Promise<Aut
       return { ok: false, reason: "ACCOUNT_INACTIVE" };
     }
 
+    if (user.firebaseUid) {
+      return { ok: false, reason: "MIGRATED_TO_FIREBASE" };
+    }
+
     const isStaff = user.role === "GUIDE" || user.role === "HOD" || user.createdVia === "HOD_CREATED";
     if (!isStaff && emailVerificationRequired() && !user.emailVerified && !user.emailVerifiedAt) {
       return { ok: false, reason: "EMAIL_NOT_VERIFIED" };
@@ -153,7 +159,69 @@ export async function authenticateWithFirebase(idToken: string): Promise<AuthRes
       body: JSON.stringify({ idToken }),
     });
   } catch (error) {
-    return { ok: false, reason: "INVALID_CREDENTIALS" };
+    const isConnectivityError =
+      error instanceof BackendApiError &&
+      (error.code === "BACKEND_UNREACHABLE" || error.code === "API_NOT_CONFIGURED");
+    if (!isConnectivityError || !isFirebaseAdminConfigured()) {
+      return { ok: false, reason: "INVALID_CREDENTIALS" };
+    }
+
+    // Fallback: verify Firebase ID token directly when backend API is unreachable
+    try {
+      const verified = await verifyFirebaseIdToken(idToken, true);
+      if (!verified.success) {
+        return { ok: false, reason: "INVALID_CREDENTIALS" };
+      }
+
+      const { uid, email, emailVerified } = verified.token;
+      const normalizedEmail = email.trim().toLowerCase();
+
+      let user = await prisma.user.findUnique({ where: { firebaseUid: uid } });
+      if (!user) {
+        const userByEmail = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+        if (userByEmail) {
+          if (userByEmail.firebaseUid && userByEmail.firebaseUid !== uid) {
+            return { ok: false, reason: "INVALID_CREDENTIALS" };
+          }
+          if (!emailVerified) {
+            return { ok: false, reason: "EMAIL_NOT_VERIFIED" };
+          }
+          const now = new Date();
+          await prisma.user.updateMany({
+            where: { id: userByEmail.id, firebaseUid: null },
+            data: {
+              firebaseUid: uid,
+              ...(!userByEmail.emailVerified ? { emailVerified: now, emailVerifiedAt: now } : {}),
+            },
+          });
+          user = await prisma.user.findUnique({ where: { id: userByEmail.id } });
+        }
+      }
+
+      if (!user || !isRole(user.role)) {
+        return { ok: false, reason: "INVALID_CREDENTIALS" };
+      }
+      if (!user.active) {
+        return { ok: false, reason: "ACCOUNT_INACTIVE" };
+      }
+      const isStaff = user.role === "GUIDE" || user.role === "HOD" || user.createdVia === "HOD_CREATED";
+      if (!isStaff && emailVerificationRequired() && !user.emailVerified && !user.emailVerifiedAt && !emailVerified) {
+        return { ok: false, reason: "EMAIL_NOT_VERIFIED" };
+      }
+
+      return {
+        ok: true,
+        user: {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          role: user.role,
+        },
+      };
+    } catch (fallbackError) {
+      console.error("[AUTH] Direct Firebase fallback error:", fallbackError);
+      return { ok: false, reason: "INVALID_CREDENTIALS" };
+    }
   }
 }
 

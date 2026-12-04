@@ -6,7 +6,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { sendPasswordResetEmail } from "firebase/auth";
-import { auth } from "@/lib/firebase";
+import { auth, getActionCodeSettings, mapFirebaseAuthError } from "@/lib/firebase";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -32,16 +32,28 @@ export function ForgotPasswordForm() {
   async function onSubmit(values: Values) {
     setFormError(null);
 
-    // 1. Try Firebase password reset email first (Section 10)
+    // 1. Try Firebase password reset email first
     let firebaseSent = false;
     try {
-      await sendPasswordResetEmail(auth, values.email);
+      await sendPasswordResetEmail(auth, values.email, getActionCodeSettings("/reset-password"));
       firebaseSent = true;
-    } catch (fbErr: any) {
-      console.info("[AUTH] Firebase sendPasswordResetEmail status:", fbErr?.code || fbErr?.message);
+    } catch (fbErr: unknown) {
+      const code =
+        typeof fbErr === "object" && fbErr !== null && "code" in fbErr
+          ? String((fbErr as { code?: unknown }).code ?? "")
+          : "";
+      if (
+        code === "auth/too-many-requests" ||
+        code === "auth/network-request-failed" ||
+        code === "auth/invalid-email"
+      ) {
+        setFormError(mapFirebaseAuthError(fbErr));
+        return;
+      }
+      console.info("[AUTH] Firebase sendPasswordResetEmail status:", code || (fbErr as Error)?.message);
     }
 
-    // 2. If Firebase did not send (e.g. unmigrated legacy user), fallback to legacy requestPasswordResetAction
+    // 2. If user is not yet in Firebase (legacy unmigrated user), fallback to backend token reset
     if (!firebaseSent) {
       try {
         const result = await requestPasswordResetAction(values);
@@ -63,7 +75,7 @@ export function ForgotPasswordForm() {
       <div className="space-y-4">
         <Alert>
           <AlertDescription>
-            If an account exists with this email address, a password reset link has been sent. This link expires in 30 minutes.
+            If an account exists with this email address, a password reset link has been sent.
           </AlertDescription>
         </Alert>
         {sent.resetUrl ? (

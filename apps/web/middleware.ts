@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
+import { getNextAuthSecret, isAuthDisabled } from "@/lib/auth-env";
 import { canAccessPath, homeForRole } from "@/lib/roles";
 
 /**
@@ -11,18 +12,19 @@ import { canAccessPath, homeForRole } from "@/lib/roles";
  * are enforced in Server Components / Actions (via lib/session.ts and lib/permissions.ts).
  */
 export async function middleware(req: NextRequest) {
-  // If authentication is disabled for development / testing, allow all routes
-  if (process.env.DISABLE_AUTH === "true") {
+  // Development/test bypass only; never allowed when NODE_ENV === "production"
+  if (isAuthDisabled()) {
     return NextResponse.next();
   }
 
   const hasFirebaseSession = req.cookies.has("__session");
+  const nextAuthSecret = getNextAuthSecret();
 
   let nextAuthToken = null;
   try {
     nextAuthToken = await getToken({
       req,
-      secret: process.env.NEXTAUTH_SECRET || "dev-only-secret-change-me-0123456789abcdef",
+      secret: nextAuthSecret,
     });
   } catch {
     nextAuthToken = null;

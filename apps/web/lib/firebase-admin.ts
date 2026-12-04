@@ -6,37 +6,106 @@ import type { Auth, DecodedIdToken, UserRecord } from "firebase-admin/auth";
 let firebaseAdminApp: App | null = null;
 let firebaseAdminAuth: Auth | null = null;
 
-function getServiceAccountCredentials() {
+export function normalizeFirebasePrivateKey(rawPrivateKey: string): string {
+  return rawPrivateKey
+    .trim()
+    .replace(/^["']|["']$/g, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\\r\\n/g, "\n")
+    .replace(/\\n/g, "\n")
+    .replace(/\r/g, "")
+    .trim();
+}
+
+function validateProjectConsistency(
+  envProjectId: string,
+  clientEmail?: string,
+  jsonProjectId?: string,
+): void {
+  const publicProjectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim();
+
+  if (jsonProjectId && envProjectId !== jsonProjectId) {
+    throw new Error(
+      `Firebase Admin configuration mismatch: FIREBASE_PROJECT_ID (${envProjectId}) does not match service account project_id (${jsonProjectId}).`,
+    );
+  }
+
+  if (publicProjectId && envProjectId !== publicProjectId) {
+    throw new Error(
+      `Firebase Admin configuration mismatch: FIREBASE_PROJECT_ID (${envProjectId}) does not match NEXT_PUBLIC_FIREBASE_PROJECT_ID (${publicProjectId}).`,
+    );
+  }
+
+  if (clientEmail) {
+    const match = clientEmail.match(/@([a-z0-9-]+)\.iam\.gserviceaccount\.com$/i);
+    if (match?.[1] && match[1].toLowerCase() !== envProjectId.toLowerCase()) {
+      throw new Error(
+        `Firebase Admin configuration mismatch: service account domain (${match[1]}) does not match FIREBASE_PROJECT_ID (${envProjectId}).`,
+      );
+    }
+  }
+}
+
+export function getServiceAccountCredentials() {
+  const envProjectId = process.env.FIREBASE_PROJECT_ID?.trim();
+  const publicProjectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim();
+
   // Option 1: Direct JSON service account key via environment variable
   const jsonKey = process.env.FIREBASE_SERVICE_ACCOUNT_KEY?.trim();
   if (jsonKey) {
+    let parsed: { project_id?: string; projectId?: string; client_email?: string; clientEmail?: string; private_key?: string; privateKey?: string };
     try {
-      const parsed = JSON.parse(jsonKey);
-      return {
-        projectId: parsed.project_id || parsed.projectId,
-        clientEmail: parsed.client_email || parsed.clientEmail,
-        privateKey: (parsed.private_key || parsed.privateKey || "").replace(/\\n/g, "\n"),
-      };
-    } catch (err) {
-      console.error("[FIREBASE-ADMIN-WEB] Failed to parse FIREBASE_SERVICE_ACCOUNT_KEY JSON:", err);
+      parsed = JSON.parse(jsonKey);
+    } catch {
+      throw new Error("Firebase Admin configuration error: FIREBASE_SERVICE_ACCOUNT_KEY is not valid JSON.");
     }
+    const jsonProjectId = (parsed.project_id || parsed.projectId || "").trim();
+    const clientEmail = (parsed.client_email || parsed.clientEmail || "").trim();
+    const rawPrivateKey = parsed.private_key || parsed.privateKey || "";
+
+    if (!envProjectId) {
+      throw new Error(
+        "Firebase Admin configuration error: FIREBASE_PROJECT_ID is required. Refusing to fall back to a default project.",
+      );
+    }
+
+    if (!clientEmail || !rawPrivateKey) {
+      throw new Error("Firebase Admin configuration error: service account JSON is missing client_email or private_key.");
+    }
+
+    validateProjectConsistency(envProjectId, clientEmail, jsonProjectId || undefined);
+    return {
+      projectId: envProjectId,
+      clientEmail,
+      privateKey: normalizeFirebasePrivateKey(rawPrivateKey),
+    };
   }
 
   // Option 2: Individual environment variables
   const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
   const rawPrivateKey = process.env.FIREBASE_PRIVATE_KEY?.trim();
-  const projectId =
-    process.env.FIREBASE_PROJECT_ID?.trim() ||
-    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim() ||
-    "be-log-8f474";
 
-  if (clientEmail && rawPrivateKey) {
-    const privateKey = rawPrivateKey.replace(/^["']|["']$/g, "").replace(/\\n/g, "\n");
+  if (clientEmail || rawPrivateKey) {
+    if (!envProjectId) {
+      throw new Error(
+        "Firebase Admin configuration error: FIREBASE_PROJECT_ID is required. Refusing to fall back to a default project.",
+      );
+    }
+    if (!clientEmail || !rawPrivateKey) {
+      throw new Error(
+        "Firebase Admin configuration error: both FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY are required.",
+      );
+    }
+    validateProjectConsistency(envProjectId, clientEmail);
     return {
-      projectId,
+      projectId: envProjectId,
       clientEmail,
-      privateKey,
+      privateKey: normalizeFirebasePrivateKey(rawPrivateKey),
     };
+  }
+
+  if (envProjectId && publicProjectId && envProjectId !== publicProjectId) {
+    validateProjectConsistency(envProjectId);
   }
 
   return null;
@@ -44,7 +113,11 @@ function getServiceAccountCredentials() {
 
 export function isFirebaseAdminConfigured(): boolean {
   if (firebaseAdminAuth) return true;
-  return getServiceAccountCredentials() !== null;
+  try {
+    return getServiceAccountCredentials() !== null;
+  } catch {
+    return false;
+  }
 }
 
 export function setFirebaseAdminForTesting(mockApp: App | null, mockAuth: Auth | null): void {
@@ -60,7 +133,7 @@ export async function getFirebaseAdmin(): Promise<{ app: App; auth: Auth }> {
   const creds = getServiceAccountCredentials();
   if (!creds) {
     throw new Error(
-      "Firebase Admin is not configured. Please set FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY (or FIREBASE_SERVICE_ACCOUNT_KEY).",
+      "Firebase Admin is not configured. Please set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY (or FIREBASE_SERVICE_ACCOUNT_KEY).",
     );
   }
 
@@ -69,6 +142,12 @@ export async function getFirebaseAdmin(): Promise<{ app: App; auth: Auth }> {
 
   const existingApps = getApps();
   if (existingApps.length > 0 && existingApps[0]) {
+    const existingProjectId = existingApps[0].options?.projectId;
+    if (existingProjectId && existingProjectId !== creds.projectId) {
+      throw new Error(
+        `Firebase Admin configuration mismatch: initialized app (${existingProjectId}) does not match FIREBASE_PROJECT_ID (${creds.projectId}).`,
+      );
+    }
     firebaseAdminApp = existingApps[0];
     firebaseAdminAuth = getAuth(firebaseAdminApp);
     return { app: firebaseAdminApp, auth: firebaseAdminAuth };
@@ -119,14 +198,6 @@ export async function verifyFirebaseIdToken(
     };
   }
 
-  if (!isFirebaseAdminConfigured()) {
-    return {
-      success: false,
-      code: "CONFIG_ERROR",
-      message: "Firebase Admin is not configured on the server.",
-    };
-  }
-
   try {
     const { auth } = await getFirebaseAdmin();
     const decoded = await auth.verifyIdToken(idToken.trim(), checkRevoked);
@@ -166,11 +237,11 @@ export async function verifyFirebaseIdToken(
         message: "Your session was revoked. Please sign in again.",
       };
     }
-    if (errorMessage.includes("Firebase Admin is not configured")) {
+    if (errorMessage.includes("Firebase Admin is not configured") || errorMessage.includes("Firebase Admin configuration")) {
       return {
         success: false,
         code: "CONFIG_ERROR",
-        message: "Firebase Admin is not configured on the server.",
+        message: errorMessage,
       };
     }
 
@@ -201,25 +272,17 @@ export async function createFirebaseSessionCookie(
     };
   }
 
-  if (!isFirebaseAdminConfigured()) {
-    return {
-      success: false,
-      code: "CONFIG_ERROR",
-      message: "Firebase Admin is not configured on the server.",
-    };
-  }
-
   try {
     const { auth } = await getFirebaseAdmin();
     const sessionCookie = await auth.createSessionCookie(idToken.trim(), { expiresIn: expiresInMs });
     return { success: true, sessionCookie };
   } catch (error: any) {
     const errorMessage = error?.message || String(error);
-    if (errorMessage.includes("Firebase Admin is not configured")) {
+    if (errorMessage.includes("Firebase Admin is not configured") || errorMessage.includes("Firebase Admin configuration")) {
       return {
         success: false,
         code: "CONFIG_ERROR",
-        message: "Firebase Admin is not configured on the server.",
+        message: errorMessage,
       };
     }
     return {
@@ -260,14 +323,6 @@ export async function verifyFirebaseSessionCookie(
     };
   }
 
-  if (!isFirebaseAdminConfigured()) {
-    return {
-      success: false,
-      code: "CONFIG_ERROR",
-      message: "Firebase Admin is not configured on the server.",
-    };
-  }
-
   try {
     const { auth } = await getFirebaseAdmin();
     const decoded = await auth.verifySessionCookie(sessionCookie.trim(), checkRevoked);
@@ -299,11 +354,11 @@ export async function verifyFirebaseSessionCookie(
         message: "Session cookie has been revoked.",
       };
     }
-    if (errorMessage.includes("Firebase Admin is not configured")) {
+    if (errorMessage.includes("Firebase Admin is not configured") || errorMessage.includes("Firebase Admin configuration")) {
       return {
         success: false,
         code: "CONFIG_ERROR",
-        message: "Firebase Admin is not configured on the server.",
+        message: errorMessage,
       };
     }
 

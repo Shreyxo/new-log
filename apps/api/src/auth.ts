@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { verifyFirebaseIdToken, verifyFirebaseSessionCookie } from "./firebase-admin.js";
+import { emailVerificationRequired } from "./modules/auth.js";
 import { prisma } from "./db.js";
 
 export type ApiIdentity = { userId: string };
@@ -66,10 +67,27 @@ export async function readFirebaseIdentity(
       if (verifyResult.success) {
         const user = await prisma.user.findUnique({
           where: { firebaseUid: verifyResult.token.uid },
-          select: { id: true, active: true },
+          select: {
+            id: true,
+            active: true,
+            role: true,
+            createdVia: true,
+            emailVerified: true,
+            emailVerifiedAt: true,
+          },
         });
         if (user && user.active) {
-          return { userId: user.id };
+          const isStaff = user.role === "GUIDE" || user.role === "HOD" || user.createdVia === "HOD_CREATED";
+          const verified = Boolean(
+            isStaff ||
+              !emailVerificationRequired() ||
+              user.emailVerified ||
+              user.emailVerifiedAt ||
+              verifyResult.token.emailVerified,
+          );
+          if (verified) {
+            return { userId: user.id };
+          }
         }
       }
     }
@@ -91,10 +109,27 @@ export async function readFirebaseIdentity(
       if (verifyResult.success) {
         const user = await prisma.user.findUnique({
           where: { firebaseUid: verifyResult.token.uid },
-          select: { id: true, active: true },
+          select: {
+            id: true,
+            active: true,
+            role: true,
+            createdVia: true,
+            emailVerified: true,
+            emailVerifiedAt: true,
+          },
         });
         if (user && user.active) {
-          return { userId: user.id };
+          const isStaff = user.role === "GUIDE" || user.role === "HOD" || user.createdVia === "HOD_CREATED";
+          const verified = Boolean(
+            isStaff ||
+              !emailVerificationRequired() ||
+              user.emailVerified ||
+              user.emailVerifiedAt ||
+              verifyResult.token.emailVerified,
+          );
+          if (verified) {
+            return { userId: user.id };
+          }
         }
       }
     }

@@ -1,6 +1,16 @@
 /**
- * Shared Upstash limiter for deployments; falls back to an in-memory Map
- * when Redis is not configured so valid users are never locked out.
+ * Shared Upstash Redis rate limiter for serverless production deployments.
+ *
+ * Limitations of the in-memory Map fallback on Vercel:
+ * - Vercel Serverless Functions execute across isolated ephemeral instances.
+ * - An in-memory Map is local to a single instance and resets on cold starts,
+ *   so it cannot enforce global brute-force limits across concurrent requests.
+ *
+ * Therefore, production deployments MUST configure UPSTASH_REDIS_REST_URL and
+ * UPSTASH_REDIS_REST_TOKEN. When `sensitive: true` is set on authentication
+ * endpoints in production (NODE_ENV === "production" and VERCEL_ENV !== "preview"),
+ * missing or unreachable distributed rate limiting fails closed (ok: false) rather
+ * than silently degrading to per-instance memory.
  */
 
 import { createHash } from "node:crypto";
@@ -13,7 +23,25 @@ export type RateLimitResult = {
   ok: boolean;
   remaining: number;
   retryAfterMs: number;
+  unavailable?: boolean;
 };
+
+export type RateLimitOptions = {
+  /**
+   * Mark true on sensitive authentication endpoints (login, signup, password reset,
+   * verification). In production (non-preview), missing/unavailable Upstash Redis
+   * fails closed instead of falling back to per-instance memory.
+   */
+  sensitive?: boolean;
+};
+
+function isProductionDistributedRequired(options?: RateLimitOptions): boolean {
+  return Boolean(
+    options?.sensitive &&
+      process.env.NODE_ENV === "production" &&
+      process.env.VERCEL_ENV !== "preview",
+  );
+}
 
 function localRateLimit(key: string, limit: number, windowMs: number): RateLimitResult {
   const now = Date.now();
@@ -36,9 +64,12 @@ export async function rateLimit(
   key: string,
   limit: number,
   windowMs: number,
+  options?: RateLimitOptions,
 ): Promise<RateLimitResult> {
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  const failClosed = isProductionDistributedRequired(options);
+
   if (url && token) {
     try {
       const now = Date.now();
@@ -69,9 +100,20 @@ export async function rateLimit(
         retryAfterMs: count <= limit ? 0 : (windowId + 1) * windowMs - now,
       };
     } catch (error) {
+      if (failClosed) {
+        console.error("[RATE_LIMIT] Distributed Upstash limiter failed for sensitive auth endpoint; failing closed:", error);
+        return { ok: false, remaining: 0, retryAfterMs: 60_000, unavailable: true };
+      }
       console.warn("Shared Upstash rate limiter unavailable; falling back to local limiter:", error);
       return localRateLimit(key, limit, windowMs);
     }
+  }
+
+  if (failClosed) {
+    console.error(
+      "[RATE_LIMIT] Missing UPSTASH_REDIS_REST_URL or UPSTASH_REDIS_REST_TOKEN in production for sensitive auth endpoint; failing closed.",
+    );
+    return { ok: false, remaining: 0, retryAfterMs: 60_000, unavailable: true };
   }
 
   return localRateLimit(key, limit, windowMs);
