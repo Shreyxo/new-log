@@ -17,7 +17,7 @@ import {
   auth,
   clearFirebaseSession,
   mapFirebaseAuthError,
-  sendFirebaseVerificationEmail,
+  resendClientVerificationEmail,
   syncFirebaseSession,
 } from "@/lib/firebase";
 import { Button } from "@/components/ui/button";
@@ -76,23 +76,29 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
     setResendError(null);
     setResendDevUrl(null);
 
-    try {
-      await sendFirebaseVerificationEmail(auth.currentUser, "signup_resend", registeredEmail);
+    const clientResult = await resendClientVerificationEmail(
+      auth.currentUser,
+      "signup_resend",
+      registeredEmail,
+    );
+    if (clientResult.status === "sent") {
       setResendStatus("A new verification email has been sent. Please check your inbox.");
       startCooldown(60);
       setIsResending(false);
       return;
-    } catch (fbResendErr) {
-      const code =
-        typeof fbResendErr === "object" && fbResendErr !== null && "code" in fbResendErr
-          ? String((fbResendErr as { code?: unknown }).code ?? "")
-          : "";
-      if (code === "auth/too-many-requests") {
-        setResendError(mapFirebaseAuthError(fbResendErr));
+    }
+    if (clientResult.status === "already_verified") {
+      setResendStatus("Your email is already verified. Click 'I have verified my email' below to continue.");
+      setIsResending(false);
+      return;
+    }
+    if (clientResult.status === "error") {
+      setResendError(clientResult.message);
+      if (clientResult.isRateLimited) {
         startCooldown(60);
-        setIsResending(false);
-        return;
       }
+      setIsResending(false);
+      return;
     }
 
     const result = await resendVerificationAction({ email: registeredEmail });
@@ -199,11 +205,16 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
     }
 
     // 2. Send Firebase email verification when required and not yet verified
+    let initialVerificationWarning: string | null = null;
     if (verificationRequired && (!isRecoveredAccount || !userCredential.user.emailVerified)) {
-      try {
-        await sendFirebaseVerificationEmail(userCredential.user, "signup_initial");
-      } catch {
-        // Logged in sendFirebaseVerificationEmail; do not abort DB registration on verification mail error
+      const initialResult = await resendClientVerificationEmail(
+        userCredential.user,
+        "signup_initial",
+        values.email,
+      );
+      if (initialResult.status === "error") {
+        // Do not abort DB registration, but surface why verification delivery failed.
+        initialVerificationWarning = initialResult.message;
       }
     }
 
@@ -239,6 +250,9 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
 
     setRegisteredEmail(values.email);
     setDone(result.data);
+    if (initialVerificationWarning) {
+      setResendError(initialVerificationWarning);
+    }
   }
 
   if (done) {

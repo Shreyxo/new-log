@@ -15,7 +15,7 @@ import {
   auth,
   clearFirebaseSession,
   mapFirebaseAuthError,
-  sendFirebaseVerificationEmail,
+  resendClientVerificationEmail,
   syncFirebaseSession,
 } from "@/lib/firebase";
 import { Button } from "@/components/ui/button";
@@ -212,27 +212,29 @@ export function VerifyEmailView({
     setErrorMessage(null);
 
     // 1. Try Firebase client sendEmailVerification if user is signed in in this browser
-    try {
-      const user = auth.currentUser || (await waitForAuthUser());
-      await sendFirebaseVerificationEmail(user, "verify_email_resend", targetEmail);
+    const user = auth.currentUser || (await waitForAuthUser());
+    const clientResult = await resendClientVerificationEmail(user, "verify_email_resend", targetEmail);
+    if (clientResult.status === "sent") {
       setResendStatus("A new verification link has been sent. Please check your inbox.");
       startCooldown(60);
       setIsResending(false);
       return;
-    } catch (fbResendErr: unknown) {
-      const code =
-        typeof fbResendErr === "object" && fbResendErr !== null && "code" in fbResendErr
-          ? String((fbResendErr as { code?: unknown }).code ?? "")
-          : "";
-      if (code === "auth/too-many-requests") {
-        setResendStatus(mapFirebaseAuthError(fbResendErr));
+    }
+    if (clientResult.status === "already_verified") {
+      setResendStatus("This email is already verified. You can sign in right away.");
+      setIsResending(false);
+      return;
+    }
+    if (clientResult.status === "error") {
+      setResendStatus(clientResult.message);
+      if (clientResult.isRateLimited) {
         startCooldown(60);
-        setIsResending(false);
-        return;
       }
+      setIsResending(false);
+      return;
     }
 
-    // 2. Fallback to server action
+    // 2. Fallback to server action only when no matching client Firebase session is available
     const result = await resendVerificationAction({ email: targetEmail });
     setIsResending(false);
 

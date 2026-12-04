@@ -193,10 +193,46 @@ export function getActionCodeSettings(
   path: "/verify-email" | "/reset-password" | "/auth/action",
 ): ActionCodeSettings | undefined {
   if (typeof window === "undefined") return undefined;
-  return {
-    url: `${window.location.origin}${path}`,
-    handleCodeInApp: false,
-  };
+  try {
+    const parsed = new URL(window.location.origin);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return undefined;
+    }
+    return {
+      url: `${parsed.origin}${path}`,
+      handleCodeInApp: false,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export type VerificationStage =
+  | "signup_initial"
+  | "signup_resend"
+  | "login_resend"
+  | "verify_email_resend";
+
+export type VerificationEmailOptions = {
+  authInstance?: Auth;
+  sendEmailVerificationFn?: (
+    user: User,
+    actionCodeSettings?: ActionCodeSettings,
+  ) => Promise<void>;
+  actionCodeSettings?: ActionCodeSettings;
+};
+
+export type ClientVerificationResult =
+  | { status: "sent" }
+  | { status: "already_verified" }
+  | { status: "fallback_required"; reason: "NO_ACTIVE_FIREBASE_USER" | "EMAIL_MISMATCH" }
+  | { status: "error"; code: string; message: string; isRateLimited: boolean };
+
+function extractFirebaseErrorCode(error: unknown): string {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    return String((error as { code?: unknown }).code ?? "");
+  }
+  return "";
 }
 
 /**
@@ -205,10 +241,11 @@ export function getActionCodeSettings(
  */
 export async function sendFirebaseVerificationEmail(
   user: User | null | undefined,
-  stage: "signup_initial" | "signup_resend" | "login_resend" | "verify_email_resend",
+  stage: VerificationStage,
   expectedEmail?: string,
-): Promise<void> {
-  const firebaseAuth = getFirebaseAuth();
+  options?: VerificationEmailOptions,
+): Promise<{ alreadyVerified?: boolean }> {
+  const firebaseAuth = options?.authInstance ?? getFirebaseAuth();
   const projectId = firebaseAuth.app.options.projectId ?? null;
   const authDomain = firebaseAuth.app.options.authDomain ?? null;
   const origin = typeof window !== "undefined" ? window.location.origin : null;
@@ -223,7 +260,9 @@ export async function sendFirebaseVerificationEmail(
       hasCurrentUser: Boolean(firebaseAuth.currentUser),
       emailVerified: firebaseAuth.currentUser?.emailVerified ?? null,
     });
-    throw new Error("No active Firebase user in browser session.");
+    const err = new Error("No active Firebase user in browser session.") as Error & { code?: string };
+    err.code = "NO_ACTIVE_FIREBASE_USER";
+    throw err;
   }
 
   if (expectedEmail && user.email?.toLowerCase() !== expectedEmail.trim().toLowerCase()) {
@@ -236,11 +275,21 @@ export async function sendFirebaseVerificationEmail(
       hasCurrentUser: Boolean(firebaseAuth.currentUser),
       emailVerified: user.emailVerified ?? null,
     });
-    throw new Error("Active Firebase session does not match requested email.");
+    const err = new Error("Active Firebase session does not match requested email.") as Error & { code?: string };
+    err.code = "EMAIL_MISMATCH";
+    throw err;
   }
 
+  if (user.emailVerified) {
+    return { alreadyVerified: true };
+  }
+
+  const sendFn = options?.sendEmailVerificationFn ?? sendEmailVerification;
+  const actionSettings = options?.actionCodeSettings ?? getActionCodeSettings("/verify-email");
+
   try {
-    await sendEmailVerification(user, getActionCodeSettings("/verify-email"));
+    await sendFn(user, actionSettings);
+    return { alreadyVerified: false };
   } catch (error: unknown) {
     if (error instanceof FirebaseError) {
       console.error("[FIREBASE_EMAIL_VERIFICATION]", {
@@ -256,6 +305,7 @@ export async function sendFirebaseVerificationEmail(
     } else {
       console.error("[FIREBASE_EMAIL_VERIFICATION]", {
         stage,
+        code: extractFirebaseErrorCode(error) || undefined,
         errorType: error instanceof Error ? error.name : "UnknownError",
         message: error instanceof Error ? error.message : String(error),
         projectId,
@@ -269,6 +319,40 @@ export async function sendFirebaseVerificationEmail(
   }
 }
 
+/**
+ * Primary verification email helper used across auth forms.
+ * - Falls back to the backend ONLY when there is no matching active Firebase client session.
+ * - Surfaces safe, specific Firebase errors instead of masking them with generic backend errors.
+ */
+export async function resendClientVerificationEmail(
+  user: User | null | undefined,
+  stage: VerificationStage,
+  expectedEmail?: string,
+  options?: VerificationEmailOptions,
+): Promise<ClientVerificationResult> {
+  try {
+    const res = await sendFirebaseVerificationEmail(user, stage, expectedEmail, options);
+    if (res.alreadyVerified) {
+      return { status: "already_verified" };
+    }
+    return { status: "sent" };
+  } catch (error: unknown) {
+    const code = extractFirebaseErrorCode(error);
+    if (code === "NO_ACTIVE_FIREBASE_USER" || code === "EMAIL_MISMATCH") {
+      return { status: "fallback_required", reason: code };
+    }
+    return {
+      status: "error",
+      code: code || "UNKNOWN",
+      message: mapFirebaseAuthError(
+        error,
+        "Could not send verification email via Firebase Authentication. Please try again.",
+      ),
+      isRateLimited: code === "auth/too-many-requests",
+    };
+  }
+}
+
 const FIREBASE_ERROR_MESSAGES: Record<string, string> = {
   "auth/email-already-in-use": "An account with this email already exists. Please sign in or use a different email.",
   "auth/invalid-email": "Please enter a valid email address.",
@@ -279,10 +363,16 @@ const FIREBASE_ERROR_MESSAGES: Record<string, string> = {
   "auth/wrong-password": "Could not sign you in. Check your email and password.",
   "auth/user-not-found": "No account found with this email address.",
   "auth/user-disabled": "This account has been deactivated. Please contact your HOD.",
+  "auth/user-token-expired": "Your session has expired. Please sign in again to send a verification email.",
   "auth/invalid-action-code": "This link is invalid or has already been used.",
   "auth/expired-action-code": "This link has expired. Please request a new one.",
   "auth/api-key-not-valid": "Firebase authentication is misconfigured (invalid API key). Please contact the administrator.",
-  "auth/unauthorized-domain": "This domain is not authorized for Firebase authentication.",
+  "auth/invalid-api-key": "Firebase authentication is misconfigured (invalid API key). Please contact the administrator.",
+  "auth/unauthorized-domain": "This domain is not authorized for Firebase authentication. Please ask an administrator to authorize it in Firebase.",
+  "auth/unauthorized-continue-uri": "Verification redirect URL domain is not authorized in Firebase Authentication. Please ask an administrator to update authorized domains.",
+  "auth/invalid-continue-uri": "Verification redirect URL is invalid. Please reload the page and try again.",
+  "auth/app-not-authorized": "This application is not authorized to use Firebase authentication for this project.",
+  "auth/operation-not-allowed": "Email verification or email/password authentication is currently disabled in Firebase.",
 };
 
 export function mapFirebaseAuthError(error: unknown, fallback = "Authentication request failed. Please try again."): string {

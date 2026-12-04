@@ -15,6 +15,7 @@ import {
 import * as firebaseAdminModule from "../apps/api/src/firebase-admin";
 import * as emailModule from "../apps/api/src/email";
 import { generateToken, hashToken, expiresIn, PASSWORD_RESET_TTL_MS } from "../apps/api/src/tokens";
+import { resendClientVerificationEmail } from "@/lib/firebase";
 
 // Mock Firebase Admin methods for unit testing scenarios
 vi.mock("../apps/api/src/email", async (importOriginal) => {
@@ -949,5 +950,264 @@ describe("Security Remediation Regressions (Fixes 1 - 8)", () => {
     const res = await authenticateWithFirebase("token");
     expect(res).toEqual({ ok: false, reason: "RATE_LIMITED" });
     resetBackendAuthRateLimits();
+  });
+
+  describe("Email Verification Flow & Error Surfacing (10 Scenarios)", () => {
+    const mockFirebaseAuth = {
+      app: { options: { projectId: "be-logbook-staging", authDomain: "be-logbook-staging.firebaseapp.com" } },
+      currentUser: null,
+    } as any;
+
+    const actionSettings = {
+      url: "https://new-log-web-j5n9.vercel.app/verify-email",
+      handleCodeInApp: false,
+    };
+
+    it("1. succeeds when Firebase client SDK sends verification email for matching unverified user", async () => {
+      const sendMock = vi.fn().mockResolvedValue(undefined);
+      const mockUser = { email: "student@apcoer.edu.in", emailVerified: false } as any;
+
+      const result = await resendClientVerificationEmail(
+        mockUser,
+        "signup_resend",
+        "student@apcoer.edu.in",
+        { authInstance: mockFirebaseAuth, sendEmailVerificationFn: sendMock, actionCodeSettings: actionSettings },
+      );
+
+      expect(result).toEqual({ status: "sent" });
+      expect(sendMock).toHaveBeenCalledTimes(1);
+      expect(sendMock).toHaveBeenCalledWith(mockUser, actionSettings);
+    });
+
+    it("2. requests backend fallback when auth.currentUser is missing", async () => {
+      const sendMock = vi.fn();
+      const result = await resendClientVerificationEmail(
+        null,
+        "verify_email_resend",
+        "student@apcoer.edu.in",
+        { authInstance: mockFirebaseAuth, sendEmailVerificationFn: sendMock, actionCodeSettings: actionSettings },
+      );
+
+      expect(result).toEqual({ status: "fallback_required", reason: "NO_ACTIVE_FIREBASE_USER" });
+      expect(sendMock).not.toHaveBeenCalled();
+    });
+
+    it("3. requests backend fallback on active session email mismatch", async () => {
+      const sendMock = vi.fn();
+      const mockUser = { email: "other@apcoer.edu.in", emailVerified: false } as any;
+
+      const result = await resendClientVerificationEmail(
+        mockUser,
+        "login_resend",
+        "student@apcoer.edu.in",
+        { authInstance: mockFirebaseAuth, sendEmailVerificationFn: sendMock, actionCodeSettings: actionSettings },
+      );
+
+      expect(result).toEqual({ status: "fallback_required", reason: "EMAIL_MISMATCH" });
+      expect(sendMock).not.toHaveBeenCalled();
+    });
+
+    it("4. surfaces auth/unauthorized-domain instead of masking with backend fallback", async () => {
+      const fbErr = Object.assign(new Error("Domain not authorized"), { code: "auth/unauthorized-domain" });
+      const sendMock = vi.fn().mockRejectedValue(fbErr);
+      const mockUser = { email: "student@apcoer.edu.in", emailVerified: false } as any;
+
+      const result = await resendClientVerificationEmail(
+        mockUser,
+        "signup_resend",
+        "student@apcoer.edu.in",
+        { authInstance: mockFirebaseAuth, sendEmailVerificationFn: sendMock, actionCodeSettings: actionSettings },
+      );
+
+      expect(result.status).toBe("error");
+      if (result.status === "error") {
+        expect(result.code).toBe("auth/unauthorized-domain");
+        expect(result.isRateLimited).toBe(false);
+        expect(result.message).toContain("domain is not authorized");
+      }
+    });
+
+    it("5. surfaces invalid and unauthorized continuation URL errors cleanly", async () => {
+      const mockUser = { email: "student@apcoer.edu.in", emailVerified: false } as any;
+
+      for (const code of ["auth/invalid-continue-uri", "auth/unauthorized-continue-uri"] as const) {
+        const fbErr = Object.assign(new Error("Bad continue uri"), { code });
+        const sendMock = vi.fn().mockRejectedValue(fbErr);
+
+        const result = await resendClientVerificationEmail(
+          mockUser,
+          "verify_email_resend",
+          "student@apcoer.edu.in",
+          { authInstance: mockFirebaseAuth, sendEmailVerificationFn: sendMock, actionCodeSettings: actionSettings },
+        );
+
+        expect(result.status).toBe("error");
+        if (result.status === "error") {
+          expect(result.code).toBe(code);
+          expect(result.message.toLowerCase()).toContain("redirect url");
+        }
+      }
+    });
+
+    it("6. flags Firebase rate limiting (auth/too-many-requests) with cooldown signal", async () => {
+      const fbErr = Object.assign(new Error("Too many requests"), { code: "auth/too-many-requests" });
+      const sendMock = vi.fn().mockRejectedValue(fbErr);
+      const mockUser = { email: "student@apcoer.edu.in", emailVerified: false } as any;
+
+      const result = await resendClientVerificationEmail(
+        mockUser,
+        "login_resend",
+        "student@apcoer.edu.in",
+        { authInstance: mockFirebaseAuth, sendEmailVerificationFn: sendMock, actionCodeSettings: actionSettings },
+      );
+
+      expect(result.status).toBe("error");
+      if (result.status === "error") {
+        expect(result.code).toBe("auth/too-many-requests");
+        expect(result.isRateLimited).toBe(true);
+        expect(result.message).toContain("Too many attempts");
+      }
+    });
+
+    it("7. surfaces Firebase network failures without silent backend fallback", async () => {
+      const fbErr = Object.assign(new Error("Network failed"), { code: "auth/network-request-failed" });
+      const sendMock = vi.fn().mockRejectedValue(fbErr);
+      const mockUser = { email: "student@apcoer.edu.in", emailVerified: false } as any;
+
+      const result = await resendClientVerificationEmail(
+        mockUser,
+        "signup_initial",
+        "student@apcoer.edu.in",
+        { authInstance: mockFirebaseAuth, sendEmailVerificationFn: sendMock, actionCodeSettings: actionSettings },
+      );
+
+      expect(result.status).toBe("error");
+      if (result.status === "error") {
+        expect(result.code).toBe("auth/network-request-failed");
+        expect(result.isRateLimited).toBe(false);
+        expect(result.message).toContain("Network error");
+      }
+    });
+
+    it("8. distinguishes Firebase Admin link-generation failure from SMTP transport failure and rolls back cooldown", async () => {
+      const id = unique();
+      const email = `fallback_err_${id}@apcoer.edu.in`;
+      const user = await prisma.user.create({
+        data: {
+          name: `Fallback Err ${id}`,
+          email,
+          role: "STUDENT",
+          passwordHash: await hashPassword("Password@123"),
+          firebaseUid: `fb_err_${id}`,
+          emailVerified: null,
+        },
+      });
+      createdUserIds.push(user.id);
+
+      vi.spyOn(firebaseAdminModule, "isFirebaseAdminConfigured").mockReturnValue(true);
+
+      // 8a. Link generation fails -> must report link-generation error (NOT SMTP failure) and rollback cooldown
+      firebaseAdminModule.setFirebaseAdminForTesting({} as any, {
+        generateEmailVerificationLink: vi
+          .fn()
+          .mockRejectedValue(Object.assign(new Error("Invalid continue URI"), { code: "auth/invalid-continue-uri" })),
+      } as any);
+
+      await expect(resendFirebaseVerificationEmail({ email })).rejects.toThrow(
+        /could not generate a verification link/i,
+      );
+      const logsAfterLinkFail = await prisma.auditLog.findMany({
+        where: { userId: user.id, action: "RESEND_VERIFICATION_EMAIL" },
+      });
+      expect(logsAfterLinkFail.length).toBe(0);
+
+      // 8b. Link generation succeeds, email transport fails -> reports email delivery failure and rolls back cooldown
+      firebaseAdminModule.setFirebaseAdminForTesting({} as any, {
+        generateEmailVerificationLink: vi.fn().mockResolvedValue("https://be-logbook-staging.firebaseapp.com/__/auth/action?oobCode=123"),
+      } as any);
+      vi.mocked(emailModule.sendEmail).mockRejectedValueOnce(new Error("535 Authentication failed"));
+
+      await expect(resendFirebaseVerificationEmail({ email })).rejects.toThrow(/SMTP authentication failed/);
+      const logsAfterSmtpFail = await prisma.auditLog.findMany({
+        where: { userId: user.id, action: "RESEND_VERIFICATION_EMAIL" },
+      });
+      expect(logsAfterSmtpFail.length).toBe(0);
+    });
+
+    it("9. console email provider rejects fallback resend instead of reporting real email delivery", async () => {
+      const id = unique();
+      const email = `console_mode_${id}@apcoer.edu.in`;
+      const user = await prisma.user.create({
+        data: {
+          name: `Console User ${id}`,
+          email,
+          role: "STUDENT",
+          passwordHash: await hashPassword("Password@123"),
+          firebaseUid: `fb_console_${id}`,
+          emailVerified: null,
+        },
+      });
+      createdUserIds.push(user.id);
+
+      const prevProvider = process.env.EMAIL_PROVIDER;
+      process.env.EMAIL_PROVIDER = "console";
+      const genLinkMock = vi.fn();
+      firebaseAdminModule.setFirebaseAdminForTesting({} as any, {
+        generateEmailVerificationLink: genLinkMock,
+      } as any);
+      const sendSpy = vi.mocked(emailModule.sendEmail);
+      sendSpy.mockClear();
+
+      try {
+        await expect(resendFirebaseVerificationEmail({ email })).rejects.toThrow(/console mode/i);
+        expect(genLinkMock).not.toHaveBeenCalled();
+        expect(sendSpy).not.toHaveBeenCalled();
+        const logs = await prisma.auditLog.findMany({
+          where: { userId: user.id, action: "RESEND_VERIFICATION_EMAIL" },
+        });
+        expect(logs.length).toBe(0);
+      } finally {
+        if (prevProvider === undefined) {
+          delete process.env.EMAIL_PROVIDER;
+        } else {
+          process.env.EMAIL_PROVIDER = prevProvider;
+        }
+      }
+    });
+
+    it("10. verified user is not treated as unverified on client or backend", async () => {
+      const sendMock = vi.fn();
+      const verifiedClientUser = { email: "verified@apcoer.edu.in", emailVerified: true } as any;
+      const clientRes = await resendClientVerificationEmail(
+        verifiedClientUser,
+        "login_resend",
+        "verified@apcoer.edu.in",
+        { authInstance: mockFirebaseAuth, sendEmailVerificationFn: sendMock, actionCodeSettings: actionSettings },
+      );
+      expect(clientRes).toEqual({ status: "already_verified" });
+      expect(sendMock).not.toHaveBeenCalled();
+
+      const id = unique();
+      const email = `already_verified_srv_${id}@apcoer.edu.in`;
+      const user = await prisma.user.create({
+        data: {
+          name: `Already Verified ${id}`,
+          email,
+          role: "STUDENT",
+          passwordHash: await hashPassword("Password@123"),
+          firebaseUid: `fb_verified_${id}`,
+          emailVerified: new Date(),
+          emailVerifiedAt: new Date(),
+        },
+      });
+      createdUserIds.push(user.id);
+
+      const srvRes = await resendFirebaseVerificationEmail({ email });
+      expect(srvRes).toEqual({
+        success: true,
+        alreadyVerified: true,
+        message: "Your email address is already verified. You can sign in.",
+      });
+    });
   });
 });

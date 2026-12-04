@@ -16,7 +16,7 @@ import {
   auth,
   clearFirebaseSession,
   mapFirebaseAuthError,
-  sendFirebaseVerificationEmail,
+  resendClientVerificationEmail,
   syncFirebaseSession,
 } from "@/lib/firebase";
 import { Button } from "@/components/ui/button";
@@ -140,23 +140,26 @@ export function LoginForm() {
     setResendStatus(null);
     setResendDevUrl(null);
 
-    try {
-      await sendFirebaseVerificationEmail(auth.currentUser, "login_resend", email);
+    const clientResult = await resendClientVerificationEmail(auth.currentUser, "login_resend", email);
+    if (clientResult.status === "sent") {
       setResendStatus("Verification email sent! Check your inbox.");
       startCooldown(60);
       setIsResending(false);
       return;
-    } catch (fbResendErr: unknown) {
-      const code =
-        typeof fbResendErr === "object" && fbResendErr !== null && "code" in fbResendErr
-          ? String((fbResendErr as { code?: unknown }).code ?? "")
-          : "";
-      if (code === "auth/too-many-requests") {
-        setResendStatus(mapFirebaseAuthError(fbResendErr));
+    }
+    if (clientResult.status === "already_verified") {
+      setResendStatus("Your email is already verified. You can sign in.");
+      setIsUnverified(false);
+      setIsResending(false);
+      return;
+    }
+    if (clientResult.status === "error") {
+      setResendStatus(clientResult.message);
+      if (clientResult.isRateLimited) {
         startCooldown(60);
-        setIsResending(false);
-        return;
       }
+      setIsResending(false);
+      return;
     }
 
     const result = await resendVerificationAction({ email });

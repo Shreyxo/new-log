@@ -7,6 +7,8 @@ import { hashPassword, verifyPassword } from "../password.js";
 import {
   sendEmail,
   exposesDevLinks,
+  emailProvider,
+  isConsoleProvider,
   buildVerificationEmail,
   buildPasswordResetEmail,
 } from "../email.js";
@@ -168,6 +170,21 @@ async function logAction(
 }
 
 /** Student self-registration */
+function getFirebaseLinkGenerationErrorMessage(error: unknown): string {
+  const errObj = error as { code?: unknown; message?: unknown };
+  const code = typeof errObj?.code === "string" ? errObj.code : "";
+  if (code === "auth/user-not-found") {
+    return "No matching Firebase Authentication account exists for this email address.";
+  }
+  if (code === "auth/unauthorized-continue-uri" || code === "auth/invalid-continue-uri") {
+    return "Firebase could not generate a verification link because the redirect URL is invalid or unauthorized.";
+  }
+  if (code === "auth/too-many-requests") {
+    return "Firebase temporarily rate-limited verification link generation. Please try again later.";
+  }
+  return "Could not generate a Firebase verification link on the server. Please verify Firebase Admin configuration.";
+}
+
 function getEmailDeliveryErrorMessage(error: unknown): string {
   const msg = error instanceof Error ? error.message : String(error);
   if (msg.includes("525") || msg.includes("Unauthorized IP address")) {
@@ -207,6 +224,19 @@ export async function signupStudent(input: unknown): Promise<{
   if (existing?.rollNo === rollNo) throw new AuthError("ROLL_TAKEN", "This roll number is already registered");
 
   const passwordHash = await hashPassword(password);
+  if (isConsoleProvider()) {
+    console.warn("[AUTH_EMAIL_VERIFICATION]", {
+      stage: "legacy_resend_verification",
+      reason: "CONSOLE_PROVIDER_CANNOT_DELIVER",
+      emailProvider: emailProvider(),
+    });
+    throw new AuthError(
+      "EMAIL_FAILED",
+      "Server email delivery is unavailable in console mode. Configure a live email provider to send verification links.",
+      503,
+    );
+  }
+
   const rawToken = generateToken(32);
   const verificationRequired = emailVerificationRequired();
 
@@ -728,55 +758,71 @@ export async function resendFirebaseVerificationEmail(input: unknown): Promise<{
     },
   });
 
-  if (isFirebaseAdminConfigured()) {
-    let stage: "firebase_admin_generate_link" | "backend_send_email" = "firebase_admin_generate_link";
-    try {
-      const { app, auth } = getFirebaseAdmin();
-      const verificationUrl = await auth.generateEmailVerificationLink(normalizedEmail);
-      console.info(
-        `[AUTH] Generated Firebase verification link for project=${app.options?.projectId ?? "unknown"}`,
-      );
-
-      stage = "backend_send_email";
-      const mailContent = buildVerificationEmail({ name: user.name, verificationUrl });
-      await sendEmail({
-        to: user.email,
-        recipientName: user.name,
-        subject: mailContent.subject,
-        text: mailContent.text,
-        html: mailContent.html,
-      });
-
-      return {
-        success: true,
-        message: "If an unverified account exists with this email, a new verification link has been sent.",
-        verificationUrl: exposesDevLinks() ? verificationUrl : undefined,
-      };
-    } catch (err) {
-      // Rollback reservation if delivery failed so user is not locked out
+  try {
+    if (isConsoleProvider()) {
       await prisma.auditLog.delete({ where: { id: reservation.id } }).catch(() => {});
-      if (err instanceof AuthError) throw err;
-      const errObj = err as { code?: unknown; message?: unknown };
-      console.error("[FIREBASE_ADMIN_EMAIL_VERIFICATION]", {
-        stage,
-        code: typeof errObj?.code === "string" ? errObj.code : undefined,
-        message: err instanceof Error ? err.message : String(err),
+      console.warn("[FIREBASE_ADMIN_EMAIL_VERIFICATION]", {
+        stage: "backend_email_provider",
+        reason: "CONSOLE_PROVIDER_CANNOT_DELIVER",
         projectId: process.env.FIREBASE_PROJECT_ID?.trim() ?? null,
-        emailProvider: process.env.EMAIL_PROVIDER?.trim() ?? "auto",
+        emailProvider: emailProvider(),
       });
       throw new AuthError(
         "EMAIL_FAILED",
-        getEmailDeliveryErrorMessage(err),
-        500,
+        "Server fallback email delivery is unavailable in console mode. Use the verification email sent directly by Firebase or configure a live email provider.",
+        503,
       );
-    } finally {
-      inFlightResends.delete(user.id);
     }
-  }
 
-  inFlightResends.delete(user.id);
-  // Fallback to legacy resend if Firebase Admin is not yet configured
-  return await resendVerificationEmail(input);
+    if (isFirebaseAdminConfigured()) {
+      let stage: "firebase_admin_generate_link" | "backend_send_email" = "firebase_admin_generate_link";
+      try {
+        const { app, auth } = getFirebaseAdmin();
+        const verificationUrl = await auth.generateEmailVerificationLink(normalizedEmail);
+        console.info(
+          `[AUTH] Generated Firebase verification link for project=${app.options?.projectId ?? "unknown"}`,
+        );
+
+        stage = "backend_send_email";
+        const mailContent = buildVerificationEmail({ name: user.name, verificationUrl });
+        await sendEmail({
+          to: user.email,
+          recipientName: user.name,
+          subject: mailContent.subject,
+          text: mailContent.text,
+          html: mailContent.html,
+        });
+
+        return {
+          success: true,
+          message: "If an unverified account exists with this email, a new verification link has been sent.",
+          verificationUrl: exposesDevLinks() ? verificationUrl : undefined,
+        };
+      } catch (err) {
+        // Rollback reservation if delivery failed so user is not locked out
+        await prisma.auditLog.delete({ where: { id: reservation.id } }).catch(() => {});
+        if (err instanceof AuthError) throw err;
+        const errObj = err as { code?: unknown; message?: unknown };
+        console.error("[FIREBASE_ADMIN_EMAIL_VERIFICATION]", {
+          stage,
+          code: typeof errObj?.code === "string" ? errObj.code : undefined,
+          message: err instanceof Error ? err.message : String(err),
+          projectId: process.env.FIREBASE_PROJECT_ID?.trim() ?? null,
+          emailProvider: emailProvider(),
+        });
+        const errorMessage =
+          stage === "firebase_admin_generate_link"
+            ? getFirebaseLinkGenerationErrorMessage(err)
+            : getEmailDeliveryErrorMessage(err);
+        throw new AuthError("EMAIL_FAILED", errorMessage, 500);
+      }
+    }
+
+    // Fallback to legacy resend if Firebase Admin is not yet configured
+    return await resendVerificationEmail(input);
+  } finally {
+    inFlightResends.delete(user.id);
+  }
 }
 
 /** Consumes a single-use email verification token */
@@ -913,6 +959,19 @@ export async function resendVerificationEmail(input: unknown): Promise<{
     );
   }
 
+  if (isConsoleProvider()) {
+    console.warn("[AUTH_EMAIL_VERIFICATION]", {
+      stage: "legacy_resend_verification",
+      reason: "CONSOLE_PROVIDER_CANNOT_DELIVER",
+      emailProvider: emailProvider(),
+    });
+    throw new AuthError(
+      "EMAIL_FAILED",
+      "Server email delivery is unavailable in console mode. Configure a live email provider to send verification links.",
+      503,
+    );
+  }
+
   const rawToken = generateToken(32);
   const now = new Date();
 
@@ -1007,6 +1066,19 @@ export async function requestPasswordReset(input: unknown): Promise<{
   if (recentToken) {
     // To protect email enumeration, return generic message without triggering multiple emails
     return genericResponse;
+  }
+
+  if (isConsoleProvider()) {
+    console.warn("[AUTH_EMAIL_VERIFICATION]", {
+      stage: "legacy_resend_verification",
+      reason: "CONSOLE_PROVIDER_CANNOT_DELIVER",
+      emailProvider: emailProvider(),
+    });
+    throw new AuthError(
+      "EMAIL_FAILED",
+      "Server email delivery is unavailable in console mode. Configure a live email provider to send verification links.",
+      503,
+    );
   }
 
   const rawToken = generateToken(32);
