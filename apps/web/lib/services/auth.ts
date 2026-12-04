@@ -2,6 +2,7 @@ import { BackendApiError, backendSystemApi } from "@/lib/backend-api";
 import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
 import type { Role } from "@/lib/constants";
+import { getAuthPolicy } from "@/lib/auth-policy";
 
 /** Typed, user-safe failure surfaced by server actions. */
 export class AuthError extends Error {
@@ -121,7 +122,7 @@ export async function authenticate(email: string, password: string): Promise<Aut
     }
 
     const isStaff = user.role === "GUIDE" || user.role === "HOD" || user.createdVia === "HOD_CREATED";
-    if (!isStaff && emailVerificationRequired() && !user.emailVerified && !user.emailVerifiedAt) {
+    if (!isStaff && getAuthPolicy().studentVerificationRequired && !user.emailVerified && !user.emailVerifiedAt) {
       return { ok: false, reason: "EMAIL_NOT_VERIFIED" };
     }
 

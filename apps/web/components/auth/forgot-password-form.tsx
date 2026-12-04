@@ -14,7 +14,11 @@ import { forgotPasswordSchema } from "@/lib/validation/auth";
 
 type Values = z.infer<typeof forgotPasswordSchema>;
 
-export function ForgotPasswordForm() {
+export function ForgotPasswordForm({
+  emailRecoveryEnabled = true,
+}: {
+  emailRecoveryEnabled?: boolean;
+}) {
   const [sent, setSent] = useState<{ resetUrl?: string } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -26,6 +30,21 @@ export function ForgotPasswordForm() {
     resolver: zodResolver(forgotPasswordSchema),
     defaultValues: { email: "" },
   });
+
+  if (!emailRecoveryEnabled) {
+    return (
+      <div className="space-y-4">
+        <Alert>
+          <AlertDescription>
+            Password recovery via email is temporarily disabled because outbound email delivery is currently unavailable. Please contact your department administrator or HOD to recover your account.
+          </AlertDescription>
+        </Alert>
+        <Button asChild variant="outline" className="w-full">
+          <Link href="/login">Back to sign in</Link>
+        </Button>
+      </div>
+    );
+  }
 
   async function onSubmit(values: Values) {
     setFormError(null);

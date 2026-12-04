@@ -1,12 +1,14 @@
 import Link from "next/link";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { SignupForm } from "@/components/auth/signup-form";
-import { emailVerificationRequired } from "@/lib/services/auth";
+import { getAuthPolicy } from "@/lib/auth-policy";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Student sign up — Digital BE Log Book" };
 
 export default function SignupPage() {
+  const policy = getAuthPolicy();
+
   return (
     <Card>
       <CardHeader>
@@ -16,7 +18,10 @@ export default function SignupPage() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <SignupForm verificationRequired={emailVerificationRequired()} />
+        <SignupForm
+          verificationRequired={policy.studentVerificationRequired}
+          temporaryBypassActive={policy.temporaryEmailVerificationBypass}
+        />
         <p className="text-center text-xs">
           Already registered?{" "}
           <Link className="underline" href="/login">

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { signIn, getSession } from "next-auth/react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -12,10 +13,17 @@ import { PasswordInput } from "@/components/auth/password-input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { signUpAction, resendVerificationAction } from "@/lib/actions/auth";
 import { signupSchema } from "@/lib/validation/auth";
+import { homeForRole } from "@/lib/roles";
 
 type SignupValues = z.infer<typeof signupSchema>;
 
-export function SignupForm({ verificationRequired }: { verificationRequired: boolean }) {
+export function SignupForm({
+  verificationRequired,
+  temporaryBypassActive = false,
+}: {
+  verificationRequired: boolean;
+  temporaryBypassActive?: boolean;
+}) {
   const [formError, setFormError] = useState<string | null>(null);
   const [done, setDone] = useState<{ verificationUrl?: string; message?: string } | null>(null);
   const [registeredEmail, setRegisteredEmail] = useState<string>("");
@@ -34,7 +42,7 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
   });
 
   async function handleResendVerification() {
-    if (!registeredEmail) return;
+    if (!registeredEmail || temporaryBypassActive) return;
     setIsResending(true);
     setResendStatus(null);
     setResendDevUrl(null);
@@ -72,6 +80,24 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
       return;
     }
 
+    if (temporaryBypassActive || !verificationRequired) {
+      const signInResult = await signIn("credentials", {
+        email: values.email,
+        password: values.password,
+        redirect: false,
+      });
+
+      if (signInResult && !signInResult.error) {
+        const session = await getSession();
+        const roleDestination = session?.user?.role ? homeForRole(session.user.role) : "/student";
+        window.location.href = roleDestination === "/login" ? "/student" : roleDestination;
+        return;
+      }
+
+      window.location.href = "/login?registered=1";
+      return;
+    }
+
     setRegisteredEmail(values.email);
     setDone(result.data);
   }
@@ -87,7 +113,7 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
           </AlertDescription>
         </Alert>
 
-        {verificationRequired ? (
+        {verificationRequired && !temporaryBypassActive ? (
           <div className="space-y-2">
             <p className="text-xs text-muted-foreground">
               Didn&apos;t receive the email? Check your spam folder or click below to resend.
@@ -135,6 +161,14 @@ export function SignupForm({ verificationRequired }: { verificationRequired: boo
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+      {temporaryBypassActive ? (
+        <Alert>
+          <AlertDescription>
+            Temporary notice: Email verification is currently disabled. After creating your account, you will be signed in immediately.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {formError ? (
         <Alert variant="destructive">
           <AlertDescription>{formError}</AlertDescription>

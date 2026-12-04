@@ -18,7 +18,13 @@ import { homeForRole } from "@/lib/roles";
 
 type LoginValues = z.infer<typeof loginSchema>;
 
-export function LoginForm() {
+export function LoginForm({
+  verificationRequired = true,
+  temporaryBypassActive = false,
+}: {
+  verificationRequired?: boolean;
+  temporaryBypassActive?: boolean;
+}) {
   const searchParams = useSearchParams();
   const [formError, setFormError] = useState<string | null>(null);
   const [isUnverified, setIsUnverified] = useState(false);
@@ -27,6 +33,7 @@ export function LoginForm() {
   const [resendDevUrl, setResendDevUrl] = useState<string | null>(null);
   const [isResending, setIsResending] = useState(false);
   const [cooldown, setCooldown] = useState(0);
+  const justRegistered = searchParams.get("registered") === "1";
 
   const {
     register,
@@ -39,6 +46,7 @@ export function LoginForm() {
   });
 
   async function handleResendVerification() {
+    if (temporaryBypassActive || !verificationRequired) return;
     const email = unverifiedEmail || getValues("email");
     if (!email) return;
 
@@ -88,7 +96,7 @@ export function LoginForm() {
 
     if (!result || result.error) {
       if (result?.error === "EMAIL_NOT_VERIFIED") {
-        setIsUnverified(true);
+        setIsUnverified(!temporaryBypassActive && verificationRequired);
         setUnverifiedEmail(values.email);
         setFormError("Please verify your email address before signing in.");
         return;
@@ -115,6 +123,20 @@ export function LoginForm() {
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+      {temporaryBypassActive ? (
+        <Alert>
+          <AlertDescription>
+            Temporary notice: Email verification is currently disabled. Newly registered students can sign in immediately.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {justRegistered ? (
+        <Alert>
+          <AlertDescription>Your student account has been created. Sign in below.</AlertDescription>
+        </Alert>
+      ) : null}
+
       {formError ? (
         <Alert variant={isUnverified ? "default" : "destructive"}>
           <AlertDescription>

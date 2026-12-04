@@ -4,6 +4,7 @@ import { prisma } from "../db.js";
 import { toJson } from "../json.js";
 import { ApiDomainError } from "../errors.js";
 import { hashPassword, verifyPassword } from "../password.js";
+import { getAuthPolicy } from "../auth-policy.js";
 import {
   sendEmail,
   exposesDevLinks,
@@ -208,7 +209,9 @@ export async function signupStudent(input: unknown): Promise<{
 
   const passwordHash = await hashPassword(password);
   const rawToken = generateToken(32);
-  const verificationRequired = emailVerificationRequired();
+  const policy = getAuthPolicy();
+  const verificationRequired = policy.studentVerificationRequired;
+  const markVerifiedImmediately = policy.autoVerifyOnBypass;
 
   const user = await prisma.$transaction(
     async (tx) => {
@@ -221,9 +224,9 @@ export async function signupStudent(input: unknown): Promise<{
         passwordHash,
         role: "STUDENT" satisfies Role,
         createdVia: "SELF_SIGNUP",
-        ...(verificationRequired
-          ? { emailVerified: null, emailVerifiedAt: null }
-          : { emailVerified: new Date(), emailVerifiedAt: new Date() }),
+        ...(markVerifiedImmediately
+          ? { emailVerified: new Date(), emailVerifiedAt: new Date() }
+          : { emailVerified: null, emailVerifiedAt: null }),
       },
     });
 
@@ -324,7 +327,7 @@ export async function authenticate(
   if (!passwordOk) return { ok: false, reason: "INVALID_CREDENTIALS" };
 
   // Faculty and staff accounts never require email verification.
-  if (!isStaff && emailVerificationRequired() && !user.emailVerified && !user.emailVerifiedAt) {
+  if (!isStaff && getAuthPolicy().studentVerificationRequired && !user.emailVerified && !user.emailVerifiedAt) {
     return { ok: false, reason: "EMAIL_NOT_VERIFIED" };
   }
 
@@ -863,6 +866,14 @@ export async function resendVerificationEmail(input: unknown): Promise<{
   alreadyVerified?: boolean;
   verificationUrl?: string;
 }> {
+  if (!getAuthPolicy().emailRecoveryEnabled) {
+    throw new AuthError(
+      "EMAIL_FAILED",
+      "Email verification is temporarily disabled. You can sign in directly with your email and password.",
+      503,
+    );
+  }
+
   const parsed = resendVerificationSchema.safeParse(input);
   if (!parsed.success) {
     throw new AuthError("INVALID_INPUT", parsed.error.issues[0]?.message ?? "Invalid email");
@@ -965,6 +976,14 @@ export async function requestPasswordReset(input: unknown): Promise<{
   message: string;
   resetUrl?: string;
 }> {
+  if (!getAuthPolicy().emailRecoveryEnabled) {
+    throw new AuthError(
+      "EMAIL_FAILED",
+      "Password recovery via email is temporarily disabled. Please contact your administrator or HOD for password recovery.",
+      503,
+    );
+  }
+
   const parsed = forgotPasswordSchema.safeParse(input);
   if (!parsed.success) {
     throw new AuthError("INVALID_INPUT", parsed.error.issues[0]?.message ?? "Invalid email");

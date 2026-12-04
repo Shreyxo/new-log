@@ -9,6 +9,7 @@ import {
   signupStudentFirebase,
   syncEmailVerification,
 } from "@/lib/services/auth";
+import { getAuthPolicy } from "@/lib/auth-policy";
 import { RATE_LIMITS, rateLimit } from "@/lib/rate-limit";
 import { clientIp } from "@/lib/request";
 
@@ -84,6 +85,13 @@ export async function syncEmailVerificationAction(
 export async function resendVerificationAction(
   input: unknown,
 ): Promise<ActionResult<{ success: true; message: string; alreadyVerified?: boolean; verificationUrl?: string }>> {
+  if (!getAuthPolicy().emailRecoveryEnabled) {
+    return {
+      success: false,
+      error: "Email verification is temporarily disabled. You can sign in directly with your email and password.",
+    };
+  }
+
   const ip = clientIp();
   const limit = await rateLimit(
     `resend-verify:${ip}`,
@@ -105,6 +113,13 @@ export async function resendVerificationAction(
 export async function requestPasswordResetAction(
   input: unknown,
 ): Promise<ActionResult<{ success: true; message: string; resetUrl?: string }>> {
+  if (!getAuthPolicy().emailRecoveryEnabled) {
+    return {
+      success: false,
+      error: "Password recovery via email is temporarily disabled. Please contact your administrator or HOD for password recovery.",
+    };
+  }
+
   const ip = clientIp();
   const limit = await rateLimit(
     `reset:${ip}`,

@@ -13,6 +13,7 @@ type Props = {
   alreadyVerified?: boolean;
   errorMessage: string | null;
   errorCode?: string | null;
+  temporaryBypassActive?: boolean;
 };
 
 export function VerifyEmailView({
@@ -20,12 +21,28 @@ export function VerifyEmailView({
   alreadyVerified,
   errorMessage,
   errorCode,
+  temporaryBypassActive = false,
 }: Props) {
   const [resendEmail, setResendEmail] = useState("");
   const [resendStatus, setResendStatus] = useState<string | null>(null);
   const [resendDevUrl, setResendDevUrl] = useState<string | null>(null);
   const [isResending, setIsResending] = useState(false);
   const [cooldown, setCooldown] = useState(0);
+
+  if (temporaryBypassActive) {
+    return (
+      <div className="space-y-4">
+        <Alert>
+          <AlertDescription>
+            Temporary notice: Email verification is currently disabled. You can sign in directly without verifying your email address.
+          </AlertDescription>
+        </Alert>
+        <Button asChild className="w-full">
+          <Link href="/login">Go to sign in</Link>
+        </Button>
+      </div>
+    );
+  }
 
   async function handleResend(e: React.FormEvent) {
     e.preventDefault();

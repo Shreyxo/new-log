@@ -1,5 +1,6 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { AuthError, verifyEmail } from "@/lib/services/auth";
+import { getAuthPolicy } from "@/lib/auth-policy";
 import { VerifyEmailView } from "@/components/auth/verify-email-view";
 
 export const metadata = { title: "Verify email — Digital BE Log Book" };
@@ -32,6 +33,8 @@ export default async function VerifyEmailPage({
     }
   }
 
+  const policy = getAuthPolicy();
+
   return (
     <Card>
       <CardHeader>
@@ -44,6 +47,7 @@ export default async function VerifyEmailPage({
           alreadyVerified={alreadyVerified}
           errorMessage={errorMessage}
           errorCode={errorCode}
+          temporaryBypassActive={policy.temporaryEmailVerificationBypass}
         />
       </CardContent>
     </Card>
