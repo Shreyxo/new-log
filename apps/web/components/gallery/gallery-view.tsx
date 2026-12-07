@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, FileText, ImageOff, Loader2, Search } from "lucide-react";
+import { AlertCircle, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, ImageOff, Loader2, Search } from "lucide-react";
 
 import type { GalleryData, GalleryItem, GalleryKind } from "@/lib/services/gallery";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -137,6 +137,156 @@ function GalleryCard({ item, onOpen }: { item: GalleryItem; onOpen: (item: Galle
         <p className="pt-1 text-[11px] text-muted-foreground">Uploaded {item.uploadedOn}</p>
       </CardContent>
     </Card>
+  );
+}
+
+type PreviewState =
+  | { status: "loading" }
+  | { status: "pdf"; url: string }
+  | { status: "image"; url: string }
+  | { status: "error"; message: string };
+
+/** Lightbox preview: loads images directly and fetches PDFs with explicit error/fallback handling. */
+function DialogPreview({ item }: { item: GalleryItem }) {
+  const [imageFailed, setImageFailed] = useState(false);
+  const [pdfState, setPdfState] = useState<PreviewState>({ status: "loading" });
+
+  useEffect(() => {
+    setImageFailed(false);
+    if (item.isImage) return;
+
+    const controller = new AbortController();
+    let objectUrl: string | null = null;
+    setPdfState({ status: "loading" });
+
+    (async () => {
+      try {
+        const res = await fetch(item.fileUrl, {
+          credentials: "same-origin",
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          const body = (await res.json().catch(() => null)) as { error?: string } | null;
+          throw new Error(body?.error || `Could not load file (HTTP ${res.status}).`);
+        }
+
+        const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+        const buffer = await res.arrayBuffer();
+        if (controller.signal.aborted) return;
+
+        if (buffer.byteLength === 0) {
+          throw new Error("The uploaded file is empty.");
+        }
+
+        if (contentType.startsWith("image/")) {
+          objectUrl = URL.createObjectURL(new Blob([buffer], { type: contentType }));
+          setPdfState({ status: "image", url: objectUrl });
+          return;
+        }
+
+        objectUrl = URL.createObjectURL(new Blob([buffer], { type: "application/pdf" }));
+        setPdfState({ status: "pdf", url: objectUrl });
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        const message = err instanceof Error ? err.message : "Could not load PDF preview.";
+        setPdfState({ status: "error", message });
+      }
+    })();
+
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [item.fileUrl, item.isImage]);
+
+  if (item.isImage) {
+    if (imageFailed) {
+      return (
+        <div className="flex h-[50vh] flex-col items-center justify-center gap-2 text-muted-foreground">
+          <ImageOff className="h-10 w-10" aria-hidden />
+          <p className="text-sm">Preview unavailable for this image.</p>
+        </div>
+      );
+    }
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={item.fileUrl}
+        alt={item.title}
+        className="mx-auto max-h-[65vh] w-auto object-contain"
+        onError={() => setImageFailed(true)}
+      />
+    );
+  }
+
+  if (pdfState.status === "loading") {
+    return (
+      <div className="flex h-[65vh] flex-col items-center justify-center gap-2 text-muted-foreground">
+        <Loader2 className="h-7 w-7 animate-spin motion-reduce:animate-none" aria-hidden />
+        <p className="text-sm">Loading PDF preview…</p>
+      </div>
+    );
+  }
+
+  if (pdfState.status === "error") {
+    return (
+      <div className="flex h-[50vh] flex-col items-center justify-center gap-3 p-6 text-center">
+        <AlertCircle className="h-10 w-10 text-destructive" aria-hidden />
+        <div className="space-y-1">
+          <p className="text-sm font-medium">Could not load PDF preview</p>
+          <p className="text-xs text-muted-foreground">{pdfState.message}</p>
+        </div>
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button asChild size="sm">
+            <a href={item.fileUrl} target="_blank" rel="noreferrer">
+              Open original
+            </a>
+          </Button>
+          <Button asChild size="sm" variant="outline">
+            <a href={item.fileUrl} download>
+              Download
+            </a>
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (pdfState.status === "image") {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={pdfState.url}
+        alt={item.title}
+        className="mx-auto max-h-[65vh] w-auto object-contain"
+      />
+    );
+  }
+
+  return (
+    <object
+      data={pdfState.url}
+      type="application/pdf"
+      aria-label={item.title}
+      className="h-[65vh] w-full bg-white"
+    >
+      <div className="flex h-[65vh] flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
+        <FileText className="h-10 w-10" aria-hidden />
+        <p>Inline PDF preview is not supported in this browser.</p>
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button asChild size="sm">
+            <a href={item.fileUrl} target="_blank" rel="noreferrer">
+              Open PDF in new tab
+            </a>
+          </Button>
+          <Button asChild size="sm" variant="outline">
+            <a href={item.fileUrl} download>
+              Download PDF
+            </a>
+          </Button>
+        </div>
+      </div>
+    </object>
   );
 }
 
@@ -397,20 +547,7 @@ export function GalleryView({ data }: { data: GalleryData }) {
             </DialogHeader>
 
             <div className="overflow-hidden rounded border bg-neutral-100">
-              {selected.isImage ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={selected.fileUrl}
-                  alt={selected.title}
-                  className="mx-auto max-h-[65vh] w-auto object-contain"
-                />
-              ) : (
-                <iframe
-                  src={selected.fileUrl}
-                  title={selected.title}
-                  className="h-[65vh] w-full bg-white"
-                />
-              )}
+              <DialogPreview item={selected} />
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -432,12 +569,19 @@ export function GalleryView({ data }: { data: GalleryData }) {
                   Next ›
                 </Button>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <Button asChild size="sm" variant="outline">
                   <Link href={`/hod/records/${selected.groupId}`}>View group records</Link>
                 </Button>
+                <Button asChild size="sm" variant="outline">
+                  <a href={selected.fileUrl} download>
+                    <Download className="mr-1.5 h-3.5 w-3.5" aria-hidden />
+                    Download
+                  </a>
+                </Button>
                 <Button asChild size="sm">
                   <a href={selected.fileUrl} target="_blank" rel="noreferrer">
+                    <ExternalLink className="mr-1.5 h-3.5 w-3.5" aria-hidden />
                     Open original
                   </a>
                 </Button>

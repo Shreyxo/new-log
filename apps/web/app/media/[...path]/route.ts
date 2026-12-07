@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { backendApi } from "@/lib/backend-api";
+import { backendApi, backendRawApi } from "@/lib/backend-api";
 import { readStoredUpload } from "@/lib/upload";
 
 /**
@@ -49,7 +49,13 @@ export async function GET(_request: Request, { params }: { params: { path: strin
   if (denied) return denied;
 
   const relative = pathParts.join("/");
-  const stored = await readStoredUpload(relative);
+  const isPdf = pathParts[0]?.toLowerCase() === "pdf";
+  let stored = await readStoredUpload(relative);
+  if (!stored && !isPdf) {
+    stored = await backendRawApi(
+      `/v1/files/content?fileUrl=${encodeURIComponent(`/media/${relative}`)}`,
+    ).catch(() => null);
+  }
   if (!stored) {
     return new NextResponse("Not found", { status: 404 });
   }
@@ -57,6 +63,8 @@ export async function GET(_request: Request, { params }: { params: { path: strin
   return new NextResponse(new Uint8Array(stored.bytes), {
     headers: {
       "Content-Type": stored.contentType,
+      "Content-Length": String(stored.bytes.byteLength),
+      "Content-Disposition": "inline",
       "Cache-Control": "private, no-store",
       "X-Content-Type-Options": "nosniff",
     },

@@ -144,18 +144,27 @@ export async function readStoredUpload(
   const normalized = normalizeObjectPath(objectPath);
   if (!normalized) return null;
 
-  const root = uploadRoot();
-  const localCandidates = [
-    path.resolve(root, normalized),
-    ...(normalized.startsWith("pdf/") ? [] : [path.resolve(root, "pdf", normalized)]),
-  ];
+  const roots = Array.from(
+    new Set([
+      uploadRoot(),
+      path.join(process.cwd(), "apps", "api", "var", "uploads"),
+      path.join(process.cwd(), "..", "api", "var", "uploads"),
+    ]),
+  );
 
-  for (const full of localCandidates) {
-    if (full.startsWith(root + path.sep)) {
-      try {
-        return { bytes: await readFile(full), contentType: contentTypeFor(full) };
-      } catch {
-        // Not on disk - check next candidate or fall through to Supabase Storage.
+  for (const root of roots) {
+    const localCandidates = [
+      path.resolve(root, normalized),
+      ...(normalized.startsWith("pdf/") ? [] : [path.resolve(root, "pdf", normalized)]),
+    ];
+
+    for (const full of localCandidates) {
+      if (full.startsWith(root + path.sep)) {
+        try {
+          return { bytes: await readFile(full), contentType: contentTypeFor(full) };
+        } catch {
+          // Not on disk - check next candidate or fall through to Supabase Storage.
+        }
       }
     }
   }

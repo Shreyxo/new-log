@@ -29,7 +29,11 @@ function internalToken(userId: string): string {
   return `${payload}.${signature}`;
 }
 
-async function backendFetch<T>(userId: string, path: string, init: RequestInit = {}): Promise<T> {
+async function performBackendFetch(
+  userId: string,
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
   const isProd = process.env.NODE_ENV === "production";
   const configuredUrl = (process.env.API_SERVICE_URL || process.env.API_BASE_URL || "").trim();
   const baseUrl = configuredUrl || (isProd ? "https://be-logbook-api.onrender.com" : "http://127.0.0.1:4000");
@@ -51,9 +55,8 @@ async function backendFetch<T>(userId: string, path: string, init: RequestInit =
   const relativePath = path.startsWith("/") ? path.slice(1) : path;
   const targetUrl = new URL(relativePath, baseWithSlash);
 
-  let response: Response;
   try {
-    response = await fetch(targetUrl, {
+    return await fetch(targetUrl, {
       ...init,
       cache: "no-store",
       headers,
@@ -66,7 +69,10 @@ async function backendFetch<T>(userId: string, path: string, init: RequestInit =
       502,
     );
   }
+}
 
+async function backendFetch<T>(userId: string, path: string, init: RequestInit = {}): Promise<T> {
+  const response = await performBackendFetch(userId, path, init);
   const body = (await response.json().catch(() => ({}))) as { error?: string; code?: string } & T;
   if (!response.ok) {
     throw new BackendApiError(
@@ -76,6 +82,28 @@ async function backendFetch<T>(userId: string, path: string, init: RequestInit =
     );
   }
   return body;
+}
+
+export async function backendRawApi(
+  path: string,
+  init: RequestInit = {},
+): Promise<{ bytes: Buffer; contentType: string }> {
+  const user = await getCurrentUser();
+  if (!user?.id) throw new Error("Authentication required.");
+
+  const response = await performBackendFetch(user.id, path, init);
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { error?: string; code?: string };
+    throw new BackendApiError(
+      body.error ?? `Backend request failed (${response.status}).`,
+      body.code,
+      response.status,
+    );
+  }
+
+  const contentType = response.headers.get("content-type") || "application/octet-stream";
+  const bytes = Buffer.from(await response.arrayBuffer());
+  return { bytes, contentType };
 }
 
 export async function backendSystemApi<T>(path: string, init: RequestInit = {}): Promise<T> {

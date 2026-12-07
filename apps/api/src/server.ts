@@ -143,6 +143,7 @@ import {
   checkPdfGate,
   getGroupLogbookBundle,
   getPdfExport,
+  readAuthorizedFileContent,
   recordPdfExport,
   listGroupPdfExports,
   type PdfActor,
@@ -1066,6 +1067,15 @@ async function handleApiRequest(request: IncomingMessage, response: ServerRespon
       if (method === "GET" && pathname === "/v1/files/authorize") {
         const fileUrl = requestUrl.searchParams.get("fileUrl") ?? "";
         sendJson(response, 200, await authorizeFileAccess(actor, fileUrl));
+      } else if (method === "GET" && pathname === "/v1/files/content") {
+        const fileUrl = requestUrl.searchParams.get("fileUrl") ?? "";
+        const file = await readAuthorizedFileContent(actor, fileUrl);
+        response.writeHead(200, {
+          "content-type": file.contentType,
+          "content-length": String(file.bytes.byteLength),
+          "cache-control": "private, no-store",
+        });
+        response.end(file.bytes);
       } else if (method === "GET" && pathname === "/v1/files/authorize-media-pdf") {
         const fileUrl = requestUrl.searchParams.get("fileUrl") ?? "";
         sendJson(response, 200, await authorizeMediaPdf(actor, fileUrl));
