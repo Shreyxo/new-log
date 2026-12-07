@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, ImageOff, Loader2, Search } from "lucide-react";
 
 import type { GalleryData, GalleryItem, GalleryKind } from "@/lib/services/gallery";
+import { renderPdfDocumentPages, renderPdfThumbDataUrl } from "@/lib/pdf-preview";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -45,25 +46,69 @@ const TABS: { kind: GalleryKind; href: string; label: string }[] = [
   { kind: "PAPER", href: "/hod/gallery/papers", label: "Papers" },
 ];
 
-/** Thumbnail: the image itself, a PDF tile, or a fallback when the image fails. */
+/** Thumbnail: image preview or rendered page-1 PDF thumbnail with clean fallback. */
 function Thumb({ item }: { item: GalleryItem }) {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [pdfThumbUrl, setPdfThumbUrl] = useState<string | null>(null);
+  const [pdfThumbFailed, setPdfThumbFailed] = useState(false);
   const imageRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
     setFailed(false);
     setLoaded(false);
-    if (imageRef.current?.complete) setLoaded(true);
-  }, [item.fileUrl]);
+    setPdfThumbUrl(null);
+    setPdfThumbFailed(false);
+    if (item.isImage) {
+      if (imageRef.current?.complete) setLoaded(true);
+      return;
+    }
+
+    let cancelled = false;
+    renderPdfThumbDataUrl(item.fileUrl)
+      .then((url) => {
+        if (!cancelled) setPdfThumbUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setPdfThumbFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [item.fileUrl, item.isImage]);
 
   if (!item.isImage) {
+    if (pdfThumbFailed) {
+      return (
+        <div className="flex h-full flex-col items-center justify-center gap-2 bg-neutral-100 text-neutral-500">
+          <FileText className="h-10 w-10" aria-hidden />
+          <span className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-white">
+            PDF
+          </span>
+        </div>
+      );
+    }
+
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 bg-neutral-100 text-neutral-500">
-        <FileText className="h-10 w-10" aria-hidden />
-        <span className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-white">
-          PDF
-        </span>
+      <div className="relative h-full w-full bg-neutral-50" aria-busy={!pdfThumbUrl}>
+        {!pdfThumbUrl ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-neutral-100 text-neutral-500">
+            <Loader2 className="h-6 w-6 animate-spin motion-reduce:animate-none" aria-hidden />
+            <span className="text-[11px]">Loading PDF…</span>
+          </div>
+        ) : (
+          <>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={pdfThumbUrl}
+              alt={`${item.title} preview`}
+              className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.02]"
+            />
+            <span className="absolute right-2 top-2 rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-white shadow-sm">
+              PDF
+            </span>
+          </>
+        )}
       </div>
     );
   }
@@ -142,11 +187,11 @@ function GalleryCard({ item, onOpen }: { item: GalleryItem; onOpen: (item: Galle
 
 type PreviewState =
   | { status: "loading" }
-  | { status: "pdf"; url: string }
+  | { status: "pdf"; pages: string[]; totalPages: number; done: boolean }
   | { status: "image"; url: string }
   | { status: "error"; message: string };
 
-/** Lightbox preview: loads images directly and fetches PDFs with explicit error/fallback handling. */
+/** Lightbox preview: loads images directly and renders PDF pages via PDF.js on canvas. */
 function DialogPreview({ item }: { item: GalleryItem }) {
   const [imageFailed, setImageFailed] = useState(false);
   const [pdfState, setPdfState] = useState<PreviewState>({ status: "loading" });
@@ -156,36 +201,39 @@ function DialogPreview({ item }: { item: GalleryItem }) {
     if (item.isImage) return;
 
     const controller = new AbortController();
-    let objectUrl: string | null = null;
     setPdfState({ status: "loading" });
 
     (async () => {
       try {
-        const res = await fetch(item.fileUrl, {
-          credentials: "same-origin",
+        let total = 0;
+        const result = await renderPdfDocumentPages(item.fileUrl, {
+          targetWidth: 1100,
           signal: controller.signal,
+          onMetadata: (totalPages) => {
+            total = totalPages;
+            setPdfState({ status: "pdf", pages: [], totalPages, done: false });
+          },
+          onPage: (_pageNo, dataUrl) => {
+            setPdfState((prev) => {
+              const prevPages = prev.status === "pdf" ? prev.pages : [];
+              return {
+                status: "pdf",
+                pages: [...prevPages, dataUrl],
+                totalPages: total,
+                done: false,
+              };
+            });
+          },
         });
-        if (!res.ok) {
-          const body = (await res.json().catch(() => null)) as { error?: string } | null;
-          throw new Error(body?.error || `Could not load file (HTTP ${res.status}).`);
-        }
-
-        const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
-        const buffer = await res.arrayBuffer();
         if (controller.signal.aborted) return;
 
-        if (buffer.byteLength === 0) {
-          throw new Error("The uploaded file is empty.");
+        if (result.kind === "image") {
+          setPdfState({ status: "image", url: result.dataUrl });
+        } else {
+          setPdfState((prev) =>
+            prev.status === "pdf" ? { ...prev, done: true } : prev,
+          );
         }
-
-        if (contentType.startsWith("image/")) {
-          objectUrl = URL.createObjectURL(new Blob([buffer], { type: contentType }));
-          setPdfState({ status: "image", url: objectUrl });
-          return;
-        }
-
-        objectUrl = URL.createObjectURL(new Blob([buffer], { type: "application/pdf" }));
-        setPdfState({ status: "pdf", url: objectUrl });
       } catch (err) {
         if (controller.signal.aborted) return;
         const message = err instanceof Error ? err.message : "Could not load PDF preview.";
@@ -195,7 +243,6 @@ function DialogPreview({ item }: { item: GalleryItem }) {
 
     return () => {
       controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [item.fileUrl, item.isImage]);
 
@@ -219,7 +266,7 @@ function DialogPreview({ item }: { item: GalleryItem }) {
     );
   }
 
-  if (pdfState.status === "loading") {
+  if (pdfState.status === "loading" || (pdfState.status === "pdf" && pdfState.pages.length === 0)) {
     return (
       <div className="flex h-[65vh] flex-col items-center justify-center gap-2 text-muted-foreground">
         <Loader2 className="h-7 w-7 animate-spin motion-reduce:animate-none" aria-hidden />
@@ -264,29 +311,31 @@ function DialogPreview({ item }: { item: GalleryItem }) {
   }
 
   return (
-    <object
-      data={pdfState.url}
-      type="application/pdf"
-      aria-label={item.title}
-      className="h-[65vh] w-full bg-white"
-    >
-      <div className="flex h-[65vh] flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
-        <FileText className="h-10 w-10" aria-hidden />
-        <p>Inline PDF preview is not supported in this browser.</p>
-        <div className="flex flex-wrap justify-center gap-2">
-          <Button asChild size="sm">
-            <a href={item.fileUrl} target="_blank" rel="noreferrer">
-              Open PDF in new tab
-            </a>
-          </Button>
-          <Button asChild size="sm" variant="outline">
-            <a href={item.fileUrl} download>
-              Download PDF
-            </a>
-          </Button>
-        </div>
+    <div className="flex max-h-[65vh] flex-col overflow-y-auto bg-neutral-200">
+      <div className="sticky top-0 z-10 flex items-center justify-between border-b bg-neutral-100/95 px-3 py-1.5 text-xs text-muted-foreground backdrop-blur">
+        <span>
+          {pdfState.totalPages} {pdfState.totalPages === 1 ? "page" : "pages"}
+        </span>
+        {!pdfState.done ? (
+          <span className="flex items-center gap-1.5">
+            <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden />
+            Rendering page {Math.min(pdfState.pages.length + 1, pdfState.totalPages)} of{" "}
+            {pdfState.totalPages}…
+          </span>
+        ) : null}
       </div>
-    </object>
+      <div className="space-y-3 p-3">
+        {pdfState.pages.map((pageUrl, idx) => (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            key={idx}
+            src={pageUrl}
+            alt={`${item.title} — Page ${idx + 1}`}
+            className="mx-auto w-full max-w-3xl rounded border bg-white shadow-sm"
+          />
+        ))}
+      </div>
+    </div>
   );
 }
 

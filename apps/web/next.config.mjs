@@ -22,6 +22,10 @@ const nextConfig = {
       "/api/groups/\\[groupId\\]/pdf": ["../../node_modules/@sparticuz/chromium/bin/**/*"],
     },
   },
+  webpack(config) {
+    config.resolve.alias.canvas = false;
+    return config;
+  },
   async headers() {
     return [
       {
