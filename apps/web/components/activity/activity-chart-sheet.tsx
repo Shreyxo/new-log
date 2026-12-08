@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   Field,
   PaperBody,
@@ -37,14 +37,17 @@ export type ActivityChartScreenProps = {
 function ActionButton({
   children,
   onClick,
+  disabled = false,
 }: {
   children: ReactNode;
   onClick: () => void;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      disabled={disabled}
       className="print-hide"
       style={{
         border: "1px solid #000",
@@ -53,7 +56,8 @@ function ActionButton({
         padding: "1px 10px",
         fontSize: "11px",
         fontFamily: "Arial, Helvetica, sans-serif",
-        cursor: "pointer",
+        cursor: disabled ? "wait" : "pointer",
+        opacity: disabled ? 0.6 : 1,
         whiteSpace: "nowrap",
       }}
     >
@@ -95,57 +99,87 @@ export function ActivityChartScreen({
   );
   const [status, setStatus] = useState<SaveStatus>("idle");
   const [message, setMessage] = useState<string | null>(null);
+  const [busyRows, setBusyRows] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setRows(entries);
+    setDates(Object.fromEntries(entries.map((entry) => [entry.id, entry.date])));
+    setMarks(Object.fromEntries(entries.map((entry) => [entry.id, entry.statusText])));
+  }, [entries, month]);
 
   const verified = rows.filter((row) => row.status === "GUIDE_VERIFIED").length;
+
+  function setRowBusy(id: string, busy: boolean) {
+    setBusyRows((prev) => {
+      if (busy) return { ...prev, [id]: true };
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }
 
   function patchRow(id: string, next: Partial<ChartEntry>) {
     setRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...next } : row)));
   }
 
   async function confirm(row: ChartEntry) {
+    if (busyRows[row.id]) return;
     const mark = marks[row.id] ?? null;
     if (!mark) {
       setStatus("error");
       setMessage("Choose Complete or Incomplete before confirming.");
       return;
     }
+    setRowBusy(row.id, true);
     setStatus("saving");
     setMessage(null);
-    const result = await confirmEntryAction({
-      entryId: row.id,
-      date: dates[row.id] ?? "",
-      statusText: mark,
-    });
-    if (result.success) {
-      patchRow(row.id, {
-        status: result.data.status,
+    try {
+      const nextDate = dates[row.id] ?? "";
+      const result = await confirmEntryAction({
+        entryId: row.id,
+        date: nextDate,
         statusText: mark,
-        date: dates[row.id] ?? "",
-        studentSign: { name: result.data.studentName ?? guideName, at: result.data.studentConfirmedAt },
-        // Confirming always resets the row to STUDENT_CONFIRMED (master rule 7),
-        // so any previous guide countersign is cleared until verified again.
-        guideSign: null,
       });
-      setStatus("saved");
-    } else {
-      setStatus("error");
-      setMessage(result.error);
+      if (result.success) {
+        setDates((prev) => ({ ...prev, [row.id]: result.data.date }));
+        patchRow(row.id, {
+          status: result.data.status,
+          statusText: mark,
+          date: result.data.date,
+          studentSign: { name: result.data.studentName ?? guideName, at: result.data.studentConfirmedAt },
+          // Confirming always resets the row to STUDENT_CONFIRMED (master rule 7),
+          // so any previous guide countersign is cleared until verified again.
+          guideSign: null,
+        });
+        setStatus("saved");
+      } else {
+        setStatus("error");
+        setMessage(result.error);
+      }
+    } finally {
+      setRowBusy(row.id, false);
     }
   }
 
   async function verify(row: ChartEntry) {
+    if (busyRows[row.id]) return;
+    setRowBusy(row.id, true);
     setStatus("saving");
     setMessage(null);
-    const result = await verifyEntryAction({ entryId: row.id });
-    if (result.success) {
-      patchRow(row.id, {
-        status: result.data.status,
-        guideSign: { name: result.data.guideName ?? guideName, at: result.data.guideVerifiedAt },
-      });
-      setStatus("saved");
-    } else {
-      setStatus("error");
-      setMessage(result.error);
+    try {
+      const result = await verifyEntryAction({ entryId: row.id });
+      if (result.success) {
+        patchRow(row.id, {
+          status: result.data.status,
+          guideSign: { name: result.data.guideName ?? guideName, at: result.data.guideVerifiedAt },
+        });
+        setStatus("saved");
+      } else {
+        setStatus("error");
+        setMessage(result.error);
+      }
+    } finally {
+      setRowBusy(row.id, false);
     }
   }
 
@@ -172,6 +206,9 @@ export function ActivityChartScreen({
               const canVerify =
                 mode === "guide" && editable && row.status === "STUDENT_CONFIRMED";
               const mark = marks[row.id] ?? null;
+              const isBusy = Boolean(busyRows[row.id]);
+              const isDirty =
+                (dates[row.id] ?? "") !== row.date || mark !== row.statusText;
               return (
                 <PaperRow key={row.id}>
                   <PaperTd style={{ textAlign: "center" }}>{row.sortOrder}</PaperTd>
@@ -220,9 +257,24 @@ export function ActivityChartScreen({
                   </PaperTd>
                   <PaperTd style={{ fontSize: "10px" }}>
                     {row.studentSign ? (
-                      signedBy(row.studentSign.name, row.studentSign.at)
+                      <>
+                        {signedBy(row.studentSign.name, row.studentSign.at)}
+                        {canConfirm && isDirty ? (
+                          <div style={{ marginTop: "4px" }}>
+                            <ActionButton disabled={isBusy} onClick={() => void confirm(row)}>
+                              {isBusy
+                                ? "Saving…"
+                                : row.status === "GUIDE_VERIFIED"
+                                  ? "Re-confirm"
+                                  : "Save"}
+                            </ActionButton>
+                          </div>
+                        ) : null}
+                      </>
                     ) : canConfirm ? (
-                      <ActionButton onClick={() => void confirm(row)}>Confirm</ActionButton>
+                      <ActionButton disabled={isBusy} onClick={() => void confirm(row)}>
+                        {isBusy ? "Confirming…" : "Confirm"}
+                      </ActionButton>
                     ) : (
                       ""
                     )}
@@ -231,7 +283,9 @@ export function ActivityChartScreen({
                     {row.guideSign ? (
                       signedBy(row.guideSign.name, row.guideSign.at)
                     ) : canVerify ? (
-                      <ActionButton onClick={() => void verify(row)}>Verify</ActionButton>
+                      <ActionButton disabled={isBusy} onClick={() => void verify(row)}>
+                        {isBusy ? "Verifying…" : "Verify"}
+                      </ActionButton>
                     ) : (
                       ""
                     )}

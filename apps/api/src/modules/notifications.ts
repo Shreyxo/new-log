@@ -33,7 +33,29 @@ async function groupLabel(groupId: string): Promise<string> {
   return group?.groupNo ? `Group ${group.groupNo}` : "Your group";
 }
 
-/** In-app rows for these users plus an email each. Never throws. */
+async function dispatchNotificationEmails(ids: string[], mail: NotifyMail): Promise<void> {
+  try {
+    const users = await prisma.user.findMany({
+      where: { id: { in: ids }, active: true },
+      select: { email: true },
+    });
+    const results = await Promise.allSettled(
+      users.map((user) => sendEmail({ to: user.email, subject: mail.subject, text: mail.text })),
+    );
+    results.forEach((result, index) => {
+      if (result.status === "rejected") {
+        console.error(`notifyUsers: email to ${users[index]?.email ?? "unknown"} failed`, result.reason);
+      }
+    });
+  } catch (error) {
+    console.error("notifyUsers: email lookup failed", error);
+  }
+}
+
+/**
+ * In-app rows for these users (awaited so inbox reads immediately see them)
+ * plus non-blocking background emails so user actions never wait on SMTP/API.
+ */
 export async function notifyUsers(
   userIds: string[],
   type: string,
@@ -51,21 +73,7 @@ export async function notifyUsers(
     return;
   }
   if (!mail) return;
-  try {
-    const users = await prisma.user.findMany({
-      where: { id: { in: ids }, active: true },
-      select: { email: true },
-    });
-    for (const user of users) {
-      try {
-        await sendEmail({ to: user.email, subject: mail.subject, text: mail.text });
-      } catch (error) {
-        console.error(`notifyUsers: email to ${user.email} failed`, error);
-      }
-    }
-  } catch (error) {
-    console.error("notifyUsers: email lookup failed", error);
-  }
+  void dispatchNotificationEmails(ids, mail);
 }
 
 export async function notifyGroupMembers(
@@ -106,12 +114,11 @@ export async function notifyGuide(
 // ------------------------------------------------------------------- triggers
 
 export async function onGuideAssigned(groupId: string, guideName: string): Promise<void> {
-  const label = await groupLabel(groupId);
+  const [label, guideId] = await Promise.all([groupLabel(groupId), groupGuideId(groupId)]);
   await notifyGroupMembers(groupId, "GUIDE_ASSIGNED", `${guideName} is now your project guide (${label}).`, {
     subject: `[Logbook] Guide assigned (${label})`,
     text: `${guideName} has been assigned as the project guide (and reviewer) for ${label}.`,
   });
-  const guideId = await groupGuideId(groupId);
   if (guideId) {
     await notifyUsers([guideId], "GUIDE_ASSIGNED", `You were assigned to ${label} as project guide.`, {
       subject: `[Logbook] Assigned to ${label}`,
@@ -120,17 +127,36 @@ export async function onGuideAssigned(groupId: string, guideName: string): Promi
   }
 }
 
-export async function onEntryConfirmed(groupId: string, month: string): Promise<void> {
-  const label = await groupLabel(groupId);
-  await notifyGuide(groupId, "ENTRY_CONFIRMED", `A student confirmed an activity row (${label}, ${month}).`, {
+export async function onEntryConfirmed(
+  groupId: string,
+  month: string,
+  context?: { groupNo?: string | null; guideId?: string | null },
+): Promise<void> {
+  const label = context?.groupNo !== undefined
+    ? (context.groupNo ? `Group ${context.groupNo}` : "Your group")
+    : await groupLabel(groupId);
+  const guideId = context?.guideId !== undefined ? context.guideId : await groupGuideId(groupId);
+  if (!guideId) return;
+  await notifyUsers([guideId], "ENTRY_CONFIRMED", `A student confirmed an activity row (${label}, ${month}).`, {
     subject: `[Logbook] Activity row confirmed (${label})`,
     text: `A student confirmed an activity row for ${month} in ${label}. It awaits your verification.`,
   });
 }
 
-export async function onEntryVerified(groupId: string, month: string): Promise<void> {
-  const label = await groupLabel(groupId);
-  await notifyGroupMembers(groupId, "ENTRY_VERIFIED", `The guide verified an activity row (${label}, ${month}).`, {
+export async function onEntryVerified(
+  groupId: string,
+  month: string,
+  context?: { groupNo?: string | null; memberIds?: string[] },
+): Promise<void> {
+  const [label, memberIds] = await Promise.all([
+    context?.groupNo !== undefined
+      ? Promise.resolve(context.groupNo ? `Group ${context.groupNo}` : "Your group")
+      : groupLabel(groupId),
+    context?.memberIds !== undefined
+      ? Promise.resolve(context.memberIds)
+      : groupMemberIds(groupId),
+  ]);
+  await notifyUsers(memberIds, "ENTRY_VERIFIED", `The guide verified an activity row (${label}, ${month}).`, {
     subject: `[Logbook] Activity row verified (${label})`,
     text: `The guide verified an activity row for ${month} in ${label}.`,
   });
@@ -162,9 +188,11 @@ export async function onReviewSubmitted(groupId: string, title: string): Promise
 }
 
 export async function onMarksApproved(groupId: string, what: string): Promise<void> {
-  const label = await groupLabel(groupId);
-  const memberIds = await groupMemberIds(groupId);
-  const guideId = await groupGuideId(groupId);
+  const [label, memberIds, guideId] = await Promise.all([
+    groupLabel(groupId),
+    groupMemberIds(groupId),
+    groupGuideId(groupId),
+  ]);
   await notifyUsers(
     [...memberIds, ...(guideId ? [guideId] : [])],
     "MARKS_APPROVED",
@@ -177,9 +205,11 @@ export async function onMarksApproved(groupId: string, what: string): Promise<vo
 }
 
 export async function onMarksUnlocked(groupId: string, what: string): Promise<void> {
-  const label = await groupLabel(groupId);
-  const memberIds = await groupMemberIds(groupId);
-  const guideId = await groupGuideId(groupId);
+  const [label, memberIds, guideId] = await Promise.all([
+    groupLabel(groupId),
+    groupMemberIds(groupId),
+    groupGuideId(groupId),
+  ]);
   await notifyUsers(
     [...memberIds, ...(guideId ? [guideId] : [])],
     "MARKS_UNLOCKED",
@@ -242,6 +272,11 @@ export async function notifyIfReadyForPdf(groupId: string): Promise<void> {
   } catch (error) {
     console.error("notifyIfReadyForPdf failed", error);
   }
+}
+
+/** Non-blocking readiness check so save/verify actions return immediately. */
+export function triggerNotifyIfReadyForPdf(groupId: string): void {
+  void notifyIfReadyForPdf(groupId);
 }
 
 // ------------------------------------------------------------------- inbox

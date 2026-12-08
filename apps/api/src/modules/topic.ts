@@ -3,7 +3,7 @@ import { z } from "zod";
 import { prisma } from "../db.js";
 import { toJson } from "../json.js";
 import { ApiDomainError } from "../errors.js";
-import { notifyIfReadyForPdf, onTopicDecided, onTopicScored } from "./notifications.js";
+import { onTopicDecided, onTopicScored, triggerNotifyIfReadyForPdf } from "./notifications.js";
 
 const TOPIC2_LOCKED_NOTICE = "Topic 2 is enabled only if Topic 1 is rejected.";
 const TOPIC_MAX_SCORE = 10;
@@ -209,7 +209,9 @@ export async function getStudentTopicGroupId(actor: TopicActor): Promise<string 
 
 /** Assigned groups for the guide's scoring index. */
 export async function listGuideTopicGroups(actor: TopicActor) {
-  if (actor.role !== "GUIDE") throw new ApiDomainError("FORBIDDEN", "Only guides can view their topic groups");
+  if (actor.role !== "GUIDE" && actor.role !== "HOD") {
+    throw new ApiDomainError("FORBIDDEN", "Only guides can view their topic groups");
+  }
   return prisma.group.findMany({
     where: { guideId: actor.id },
     orderBy: { groupNo: "asc" },
@@ -339,7 +341,7 @@ export async function scoreTopic(actor: TopicActor, input: unknown): Promise<voi
   const { groupId, topicNo, significance, innovativeness, scope, feasibility, recommendation } =
     parsed.data;
 
-  if (actor.role !== "GUIDE") {
+  if (actor.role !== "GUIDE" && actor.role !== "HOD") {
     throw new ApiDomainError("FORBIDDEN", "Only the project guide can score a topic");
   }
   const group = await prisma.group.findUnique({
@@ -348,7 +350,7 @@ export async function scoreTopic(actor: TopicActor, input: unknown): Promise<voi
   });
   if (!group) throw new ApiDomainError("GROUP_NOT_FOUND", "Group not found");
   if (group.guideId !== actor.id) {
-    throw new ApiDomainError("FORBIDDEN", "Only the guide assigned to this group can score the topic");
+    throw new ApiDomainError("FORBIDDEN", "Only the project guide assigned to this group can score the topic");
   }
   await assertGroupOpen(group);
   await assertTopic2Unlocked(groupId, topicNo);
@@ -442,6 +444,6 @@ export async function decideTopic(actor: TopicActor, input: unknown): Promise<vo
   });
   await onTopicDecided(groupId, topicNo, decision === "APPROVED");
   if (decision === "APPROVED") {
-    await notifyIfReadyForPdf(groupId);
+    triggerNotifyIfReadyForPdf(groupId);
   }
 }

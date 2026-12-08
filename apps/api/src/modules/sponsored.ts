@@ -13,7 +13,7 @@ import {
   SPONSORED_SEMESTERS,
   type SponsoredSemester,
 } from "../constants.js";
-import { notifyIfReadyForPdf } from "./notifications.js";
+import { triggerNotifyIfReadyForPdf } from "./notifications.js";
 
 /**
  * Sponsored project sheets (F14, SPEC.md B13).
@@ -439,7 +439,7 @@ export async function signMeetingStudent(actor: SponsoredActor, input: unknown) 
 }
 
 export async function signMeetingGuide(actor: SponsoredActor, input: unknown) {
-  if (actor.role !== "GUIDE") {
+  if (actor.role !== "GUIDE" && actor.role !== "HOD") {
     throw new ApiDomainError("FORBIDDEN", "Only the project guide can countersign the meeting log", 403);
   }
   const parsed = meetingIdSchema.safeParse(input);
@@ -451,7 +451,7 @@ export async function signMeetingGuide(actor: SponsoredActor, input: unknown) {
   });
   if (!meeting) throw new ApiDomainError("NOT_FOUND", "That meeting row does not exist", 404);
   if (meeting.group.guideId !== actor.id) {
-    throw new ApiDomainError("FORBIDDEN", "Only the guide assigned to this group can countersign", 403);
+    throw new ApiDomainError("FORBIDDEN", "Only the project guide assigned to this group can countersign", 403);
   }
   assertSponsored(meeting.group);
   assertUnlocked(meeting.group);
@@ -520,7 +520,7 @@ export async function saveSponsorFeedback(actor: SponsoredActor, input: unknown)
     );
     return row;
   });
-  await notifyIfReadyForPdf(membership.groupId);
+  triggerNotifyIfReadyForPdf(membership.groupId);
   return { signedAt: saved.signedAt?.toISOString() ?? null };
 }
 

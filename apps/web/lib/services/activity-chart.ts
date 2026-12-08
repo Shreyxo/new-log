@@ -23,7 +23,7 @@ export type MonthChart = {
   month: ActivityMonth;
   entries: ChartEntry[];
 };
-export type ConfirmResult = { status: string; studentName: string | null; studentConfirmedAt: string };
+export type ConfirmResult = { status: string; date: string; studentName: string | null; studentConfirmedAt: string };
 export type VerifyResult = { status: string; guideName: string | null; guideVerifiedAt: string };
 
 const GUIDE_GROUP_ARGS = {

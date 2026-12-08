@@ -18,7 +18,7 @@ export default async function GuideGroupReviewPage({
   params: { groupId: string; reviewType: string };
   searchParams?: { print?: string };
 }) {
-  const user = await requireRole("GUIDE");
+  const user = await requireRole(["GUIDE", "HOD"]);
   if (!(ALL_REVIEW_TYPES as readonly string[]).includes(params.reviewType)) notFound();
 
   const sheet = await getReviewSheet(params.groupId, params.reviewType).catch(() => null);

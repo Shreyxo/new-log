@@ -5,10 +5,10 @@ import { toJson } from "../json.js";
 import { ApiDomainError } from "../errors.js";
 import { ALL_REVIEW_TYPES } from "../constants.js";
 import {
-  notifyIfReadyForPdf,
   onMarksApproved,
   onMarksUnlocked,
   onReviewSubmitted,
+  triggerNotifyIfReadyForPdf,
 } from "./notifications.js";
 
 export type ReviewActor = { id: string; role: string; name?: string };
@@ -107,13 +107,13 @@ function assertReviewOpen(group: { status: string }) {
 }
 
 async function assignedGroup(actor: ReviewActor, groupId: string) {
-  if (actor.role !== "GUIDE") {
+  if (actor.role !== "GUIDE" && actor.role !== "HOD") {
     throw new ApiDomainError("FORBIDDEN", "Only the project guide can write marks", 403);
   }
   const group = await prisma.group.findUnique({ where: { id: groupId } });
   if (!group) throw new ApiDomainError("GROUP_NOT_FOUND", "Group not found", 404);
   if (group.guideId !== actor.id) {
-    throw new ApiDomainError("FORBIDDEN", "Only the guide assigned to this group can write its marks", 403);
+    throw new ApiDomainError("FORBIDDEN", "Only the project guide assigned to this group can write its marks", 403);
   }
   return group;
 }
@@ -291,7 +291,7 @@ export async function getStudentReviewGroupId(actor: ReviewActor): Promise<strin
 }
 
 export async function listGuideReviewGroups(actor: ReviewActor) {
-  if (actor.role !== "GUIDE") {
+  if (actor.role !== "GUIDE" && actor.role !== "HOD") {
     throw new ApiDomainError("FORBIDDEN", "Only guides can view assigned review groups", 403);
   }
   return prisma.group.findMany({
@@ -378,7 +378,7 @@ export async function saveReviewDraft(actor: ReviewActor, input: unknown): Promi
       },
       tx,
     );
-  });
+  }, { maxWait: 20000, timeout: 45000 });
 }
 
 export async function submitReview(actor: ReviewActor, input: unknown): Promise<void> {
@@ -432,7 +432,7 @@ export async function approveReview(actor: ReviewActor, input: unknown): Promise
 
   const group = await prisma.group.findUnique({ where: { id: groupId } });
   if (!group) throw new ApiDomainError("GROUP_NOT_FOUND", "Group not found", 404);
-  const isAssignedGuide = actor.role === "GUIDE" && group.guideId === actor.id;
+  const isAssignedGuide = (actor.role === "GUIDE" || actor.role === "HOD") && group.guideId === actor.id;
   if (!isAssignedGuide && actor.role !== "HOD") {
     throw new ApiDomainError("FORBIDDEN", "Only the assigned guide or the HOD can approve marks", 403);
   }
@@ -464,7 +464,7 @@ export async function approveReview(actor: ReviewActor, input: unknown): Promise
     );
   });
   await onMarksApproved(groupId, template.title);
-  await notifyIfReadyForPdf(groupId);
+  triggerNotifyIfReadyForPdf(groupId);
 }
 
 export async function unlockReview(actor: ReviewActor, input: unknown): Promise<void> {

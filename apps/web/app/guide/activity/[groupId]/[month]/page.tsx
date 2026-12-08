@@ -19,7 +19,7 @@ export default async function GuideGroupActivityMonthPage({
   params: { groupId: string; month: string };
   searchParams?: { print?: string };
 }) {
-  const user = await requireRole("GUIDE");
+  const user = await requireRole(["GUIDE", "HOD"]);
   if (!isChartMonth(params.month)) notFound();
 
   const chart = await getMonthChart(params.groupId, params.month).catch(() => null);

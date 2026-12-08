@@ -12,7 +12,7 @@ import {
   COMPETITION_TYPES,
   RECORD_CONTENT_TYPES,
 } from "../constants.js";
-import { notifyIfReadyForPdf } from "./notifications.js";
+import { triggerNotifyIfReadyForPdf } from "./notifications.js";
 
 export type RecordsActor = { id: string; role: string; name?: string };
 
@@ -253,7 +253,7 @@ export async function saveCompetition(actor: RecordsActor, input: unknown) {
     );
     return saved;
   });
-  await notifyIfReadyForPdf(group.id);
+  triggerNotifyIfReadyForPdf(group.id);
   return created;
 }
 
@@ -337,7 +337,7 @@ export async function savePaper(actor: RecordsActor, input: unknown) {
     );
     return saved;
   });
-  await notifyIfReadyForPdf(group.id);
+  triggerNotifyIfReadyForPdf(group.id);
   return created;
 }
 
@@ -441,7 +441,7 @@ export async function setChecklist(actor: RecordsActor, input: unknown) {
       tx,
     );
   });
-  await notifyIfReadyForPdf(group.id);
+  triggerNotifyIfReadyForPdf(group.id);
   return items;
 }
 
@@ -490,7 +490,7 @@ export async function saveContent(actor: RecordsActor, input: unknown) {
     );
     return saved;
   });
-  await notifyIfReadyForPdf(group.id);
+  triggerNotifyIfReadyForPdf(group.id);
   return updated;
 }
 

@@ -285,7 +285,7 @@ export async function approveGroup(actor: AdminActor, input: unknown): Promise<{
   }
 
   const guide = await prisma.user.findFirst({
-    where: { id: guideId, role: "GUIDE", active: true },
+    where: { id: guideId, role: { in: ["GUIDE", "HOD"] }, active: true },
     select: { id: true, name: true },
   });
   if (!guide) throw new ApiDomainError("GUIDE_NOT_FOUND", "Select an active guide account", 404);
@@ -364,7 +364,7 @@ export async function assignGuide(actor: AdminActor, input: unknown): Promise<vo
   }
 
   const guide = await prisma.user.findFirst({
-    where: { id: guideId, role: "GUIDE", active: true },
+    where: { id: guideId, role: { in: ["GUIDE", "HOD"] }, active: true },
     select: { id: true, name: true },
   });
   if (!guide) throw new ApiDomainError("GUIDE_NOT_FOUND", "Select an active guide account", 404);
@@ -509,7 +509,7 @@ export async function listGuides(actor: AdminActor): Promise<GuideRow[]> {
 export async function listActiveGuides(actor: AdminActor): Promise<GuideOption[]> {
   assertHod(actor);
   return prisma.user.findMany({
-    where: { role: "GUIDE", active: true },
+    where: { role: { in: ["GUIDE", "HOD"] }, active: true },
     orderBy: { name: "asc" },
     select: { id: true, name: true },
   });
@@ -524,7 +524,7 @@ export async function listAssignments(actor: AdminActor): Promise<{ groups: Assi
       include: { guide: { select: { id: true, name: true } } },
     }),
     prisma.user.findMany({
-      where: { role: "GUIDE", active: true },
+      where: { role: { in: ["GUIDE", "HOD"] }, active: true },
       orderBy: { name: "asc" },
       select: { id: true, name: true },
     }),
@@ -554,7 +554,7 @@ export async function listAdminGroups(actor: AdminActor): Promise<{ groups: Grou
       },
     }),
     prisma.user.findMany({
-      where: { role: "GUIDE", active: true },
+      where: { role: { in: ["GUIDE", "HOD"] }, active: true },
       orderBy: { name: "asc" },
       select: { id: true, name: true },
     }),

@@ -986,7 +986,7 @@ async function handleApiRequest(request: IncomingMessage, response: ServerRespon
         const map = await getGroupCompletions(body.groupIds ?? []);
         sendJson(response, 200, Object.fromEntries(map));
       } else if (method === "GET" && pathname === "/v1/completion/guide-overview") {
-        if (user.role !== "GUIDE") {
+        if (user.role !== "GUIDE" && user.role !== "HOD") {
           sendJson(response, 403, { error: "Only guides can view the guide overview." });
           return;
         }

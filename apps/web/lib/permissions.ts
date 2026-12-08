@@ -125,9 +125,9 @@ export function canEditGroupInfo(user: CurrentUser, group: GroupLike): boolean {
   return user.role === "STUDENT" && isMemberOf(user, group);
 }
 
-/** Only the guide assigned to THIS group may write marks / topic scores. */
+/** Only the guide assigned to THIS group may write marks / topic scores (including an HOD assigned as guide). */
 export function canEnterMarks(user: CurrentUser, group: GroupLike): boolean {
-  return user.role === "GUIDE" && group.guideId === user.id;
+  return (user.role === "GUIDE" || user.role === "HOD") && group.guideId === user.id;
 }
 
 /** The assigned guide or the HOD may approve submitted marks. */

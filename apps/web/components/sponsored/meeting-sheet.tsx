@@ -39,14 +39,17 @@ export type MeetingSheetProps = {
 function ActionButton({
   children,
   onClick,
+  disabled = false,
 }: {
   children: ReactNode;
   onClick: () => void;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      disabled={disabled}
       className="print-hide"
       style={{
         border: "1px solid #000",
@@ -55,7 +58,8 @@ function ActionButton({
         padding: "1px 10px",
         fontSize: "11px",
         fontFamily: "Arial, Helvetica, sans-serif",
-        cursor: "pointer",
+        cursor: disabled ? "wait" : "pointer",
+        opacity: disabled ? 0.6 : 1,
         whiteSpace: "nowrap",
       }}
     >
@@ -91,6 +95,16 @@ export function MeetingSheet({ semester, title, rows, mode, editable, print, pri
   const [fresh, setFresh] = useState({ date: "", prev: "", next: "" });
   const [status, setStatus] = useState<SaveStatus>("idle");
   const [message, setMessage] = useState<string | null>(null);
+  const [busyRows, setBusyRows] = useState<Record<string, boolean>>({});
+
+  function setRowBusy(id: string, busy: boolean) {
+    setBusyRows((prev) => {
+      if (busy) return { ...prev, [id]: true };
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }
 
   const canWrite = mode === "student" && editable;
   const canCountersign = mode === "guide" && editable;
@@ -172,15 +186,21 @@ export function MeetingSheet({ semester, title, rows, mode, editable, print, pri
   }
 
   async function signGuide(row: MeetingRow) {
+    if (busyRows[row.id]) return;
+    setRowBusy(row.id, true);
     setStatus("saving");
     setMessage(null);
-    const result = await signMeetingGuideAction({ id: row.id });
-    if (result.success) {
-      patchRow(row.id, { guideSign: { name: result.data.name, at: result.data.at } });
-      setStatus("saved");
-    } else {
-      setStatus("error");
-      setMessage(result.error);
+    try {
+      const result = await signMeetingGuideAction({ id: row.id });
+      if (result.success) {
+        patchRow(row.id, { guideSign: { name: result.data.name, at: result.data.at } });
+        setStatus("saved");
+      } else {
+        setStatus("error");
+        setMessage(result.error);
+      }
+    } finally {
+      setRowBusy(row.id, false);
     }
   }
 
@@ -243,7 +263,9 @@ export function MeetingSheet({ semester, title, rows, mode, editable, print, pri
             {row.guideSign ? (
               signedBy(row.guideSign.name, row.guideSign.at)
             ) : canCountersign && row.studentSign ? (
-              <ActionButton onClick={() => void signGuide(row)}>Countersign</ActionButton>
+              <ActionButton disabled={Boolean(busyRows[row.id])} onClick={() => void signGuide(row)}>
+                {busyRows[row.id] ? "Signing…" : "Countersign"}
+              </ActionButton>
             ) : (
               ""
             )}

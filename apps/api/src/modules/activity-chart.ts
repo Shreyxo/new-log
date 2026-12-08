@@ -3,7 +3,7 @@ import { z } from "zod";
 import { prisma } from "../db.js";
 import { toJson } from "../json.js";
 import { ApiDomainError } from "../errors.js";
-import { notifyIfReadyForPdf, onEntryConfirmed, onEntryVerified } from "./notifications.js";
+import { onEntryConfirmed, onEntryVerified, triggerNotifyIfReadyForPdf } from "./notifications.js";
 
 export const ACTIVITY_MONTHS = ["june", "july", "august", "september", "october", "november", "december", "january", "february", "march", "may-june"] as const;
 export type ActivityMonth = (typeof ACTIVITY_MONTHS)[number];
@@ -170,7 +170,9 @@ export async function getStudentChartGroupId(actor: ActivityChartActor): Promise
 
 /** Assigned groups with their entries, for the guide verification index. */
 export async function listGuideChartGroups(actor: ActivityChartActor) {
-  if (actor.role !== "GUIDE") throw new ApiDomainError("FORBIDDEN", "Only guides can view their activity groups");
+  if (actor.role !== "GUIDE" && actor.role !== "HOD") {
+    throw new ApiDomainError("FORBIDDEN", "Only guides can view their activity groups");
+  }
   return prisma.group.findMany({
     where: { guideId: actor.id },
     orderBy: { groupNo: "asc" },
@@ -216,6 +218,7 @@ async function assertChartOpen(group: { status: string }) {
 
 export type ConfirmResult = {
   status: string;
+  date: string;
   studentName: string | null;
   studentConfirmedAt: string;
 };
@@ -230,7 +233,10 @@ export async function confirmEntry(actor: ActivityChartActor, input: unknown): P
   }
   const { entryId, date, statusText } = parsed.data;
 
-  const entry = await prisma.activityEntry.findUnique({ where: { id: entryId } });
+  const [entry, confirmer] = await Promise.all([
+    prisma.activityEntry.findUnique({ where: { id: entryId } }),
+    prisma.user.findUnique({ where: { id: actor.id }, select: { name: true } }),
+  ]);
   if (!entry || entry.groupId !== group.id) {
     throw new ApiDomainError("NOT_FOUND", "That activity row does not belong to your group");
   }
@@ -262,11 +268,6 @@ export async function confirmEntry(actor: ActivityChartActor, input: unknown): P
     version: { increment: 1 },
   };
 
-  const confirmer = await prisma.user.findUnique({
-    where: { id: actor.id },
-    select: { name: true },
-  });
-
   const result = await prisma.$transaction(async (tx) => {
     if (snapshot) {
       await tx.activityEntryHistory.create({
@@ -292,12 +293,16 @@ export async function confirmEntry(actor: ActivityChartActor, input: unknown): P
     );
     return {
       status: updated.status,
+      date: updated.date ?? "",
       studentName: confirmer?.name ?? null,
       studentConfirmedAt: updated.studentConfirmedAt?.toISOString() ?? new Date().toISOString(),
     };
   });
 
-  await onEntryConfirmed(group.id, entry.month);
+  await onEntryConfirmed(group.id, entry.month, {
+    groupNo: group.groupNo,
+    guideId: group.guideId,
+  });
 
   return result;
 }
@@ -314,16 +319,27 @@ export async function verifyEntry(actor: ActivityChartActor, input: unknown): Pr
     throw new ApiDomainError("INVALID_INPUT", parsed.error.issues[0]?.message ?? "Invalid input");
   }
 
-  if (actor.role !== "GUIDE") {
+  if (actor.role !== "GUIDE" && actor.role !== "HOD") {
     throw new ApiDomainError("FORBIDDEN", "Only the project guide can verify an activity entry");
   }
   const entry = await prisma.activityEntry.findUnique({
     where: { id: parsed.data.entryId },
-    include: { group: { select: { id: true, status: true, guideId: true } } },
+    include: {
+      group: {
+        select: {
+          id: true,
+          status: true,
+          guideId: true,
+          groupNo: true,
+          guide: { select: { name: true } },
+          members: { select: { userId: true } },
+        },
+      },
+    },
   });
   if (!entry) throw new ApiDomainError("NOT_FOUND", "That activity row does not exist");
   if (entry.group.guideId !== actor.id) {
-    throw new ApiDomainError("FORBIDDEN", "Only the guide assigned to this group can verify its entries");
+    throw new ApiDomainError("FORBIDDEN", "Only the project guide assigned to this group can verify its entries");
   }
   await assertChartOpen(entry.group);
   if (entry.status === "PLANNED") {
@@ -333,10 +349,7 @@ export async function verifyEntry(actor: ActivityChartActor, input: unknown): Pr
     throw new ApiDomainError("INVALID_STATE", "This entry is already verified");
   }
 
-  const verifier = await prisma.user.findUnique({
-    where: { id: actor.id },
-    select: { name: true },
-  });
+  const guideName = entry.group.guide?.name ?? null;
 
   const result = await prisma.$transaction(async (tx) => {
     const updated = await tx.activityEntry.update({
@@ -361,13 +374,16 @@ export async function verifyEntry(actor: ActivityChartActor, input: unknown): Pr
     );
     return {
       status: updated.status,
-      guideName: verifier?.name ?? null,
+      guideName,
       guideVerifiedAt: updated.guideVerifiedAt?.toISOString() ?? new Date().toISOString(),
     };
   });
 
-  await onEntryVerified(entry.group.id, entry.month);
-  await notifyIfReadyForPdf(entry.group.id);
+  await onEntryVerified(entry.group.id, entry.month, {
+    groupNo: entry.group.groupNo,
+    memberIds: entry.group.members.map((member) => member.userId),
+  });
+  triggerNotifyIfReadyForPdf(entry.group.id);
 
   return result;
 }

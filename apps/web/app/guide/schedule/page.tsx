@@ -14,13 +14,20 @@ export default async function GuideSchedulePage({
 }: {
   searchParams?: { print?: string };
 }) {
-  const user = await requireRole("GUIDE");
+  const user = await requireRole(["GUIDE", "HOD"]);
   const terms = await getSchedule();
   const print = searchParams?.print === "1";
 
   return (
     <div className="min-h-screen bg-neutral-100">
-      {print ? null : <AppHeader name={user.name} role="Guide / Reviewer" homeHref="/guide" />}
+      {print ? null : (
+        <AppHeader
+          name={user.name}
+          role={user.role === "HOD" ? "HOD · Guide / Reviewer" : "Guide / Reviewer"}
+          homeHref="/guide"
+          switchLink={user.role === "HOD" ? { href: "/hod", label: "HOD dashboard" } : undefined}
+        />
+      )}
       <ScheduleSheetScreen terms={terms} editable={false} print={print} />
     </div>
   );

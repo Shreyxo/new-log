@@ -36,7 +36,10 @@ const ROLE_PREFIX: Record<Role, string> = {
 export function canAccessPath(role: string | null | undefined, pathname: string): boolean {
   if (!isRole(role)) return false;
   const prefix = ROLE_PREFIX[role];
-  return pathname === prefix || pathname.startsWith(`${prefix}/`);
+  if (pathname === prefix || pathname.startsWith(`${prefix}/`)) return true;
+  // HOD can also act as a project guide and open the guide dashboard/routes.
+  if (role === "HOD" && (pathname === "/guide" || pathname.startsWith("/guide/"))) return true;
+  return false;
 }
 
 /** Routes under middleware protection. */
