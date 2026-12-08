@@ -43,7 +43,7 @@ export type AuthResult =
  * flow. Read at call time so tests can toggle it.
  */
 export function emailVerificationRequired(): boolean {
-  return process.env.REQUIRE_EMAIL_VERIFICATION !== "false";
+  return getAuthPolicy().studentVerificationRequired;
 }
 
 function getWebOrigin(): string | undefined {

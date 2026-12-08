@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { ReviewSheetScreen } from "@/components/reviews/review-sheet";
+import { ReviewTabs } from "@/components/reviews/review-tabs";
 import { requireRole } from "@/lib/permissions";
 import { getReviewSheet, reviewsOpen } from "@/lib/services/review";
 import { ALL_REVIEW_TYPES, REVIEW_TABS } from "@/lib/validation/review";
@@ -37,30 +38,15 @@ export default async function GuideGroupReviewPage({
               ‹ Back to reviews
             </Link>
           </div>
-          <nav aria-label="Reviews" className="print-hide border-b bg-white">
-            <div className="mx-auto flex max-w-6xl gap-1 overflow-x-auto px-4">
-              {tabs.map((link) => {
-                const active = link.reviewType === params.reviewType;
-                return (
-                  <Link
-                    key={link.reviewType}
-                    href={`/guide/reviews/${params.groupId}/${link.reviewType}`}
-                    aria-current={active ? "page" : undefined}
-                    className={`whitespace-nowrap border-b-2 px-3 py-2 text-sm ${
-                      active
-                        ? "border-neutral-900 font-medium text-neutral-900"
-                        : "border-transparent text-muted-foreground hover:text-neutral-900"
-                    }`}
-                  >
-                    {link.label}
-                  </Link>
-                );
-              })}
-            </div>
-          </nav>
+          <ReviewTabs
+            baseHref={`/guide/reviews/${params.groupId}`}
+            current={params.reviewType}
+            tabs={tabs}
+          />
         </>
       )}
       <ReviewSheetScreen
+        key={`${sheet.group.id}-${params.reviewType}`}
         groupId={sheet.group.id}
         groupNo={sheet.group.groupNo}
         guideName={sheet.guideName}

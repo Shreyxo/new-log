@@ -41,6 +41,7 @@ export default async function GuideGroupActivityMonthPage({
         </>
       )}
       <ActivityChartScreen
+        key={`${chart.group.id}-${params.month}`}
         groupId={chart.group.id}
         groupNo={chart.group.groupNo}
         guideName={chart.guideName}

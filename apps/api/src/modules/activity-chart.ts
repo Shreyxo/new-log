@@ -13,6 +13,10 @@ const confirmEntrySchema = z.object({
   statusText: z.enum(["COMPLETE", "INCOMPLETE"]),
 });
 const verifyEntrySchema = z.object({ entryId: z.string().min(1) });
+const updateEntryDateSchema = z.object({
+  entryId: z.string().min(1),
+  date: z.string().trim().max(60, "Date is too long").default(""),
+});
 
 /**
  * Activity charts (F9). One `ActivityEntry` per group per seeded template:
@@ -214,6 +218,89 @@ async function assertChartOpen(group: { status: string }) {
       "Activity charts unlock once the HOD approves the group and assigns a guide",
     );
   }
+}
+
+export type UpdateDateResult = {
+  status: string;
+  date: string;
+  guideCleared: boolean;
+};
+
+/**
+ * Persists a student's date edit without requiring Confirm on a PLANNED row.
+ * If the row was already guide-verified, editing resets it to STUDENT_CONFIRMED
+ * and records a history row (master rule 7).
+ */
+export async function updateEntryDate(actor: ActivityChartActor, input: unknown): Promise<UpdateDateResult> {
+  const group = await myStudentGroup(actor);
+  await assertChartOpen(group);
+
+  const parsed = updateEntryDateSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new ApiDomainError("INVALID_INPUT", parsed.error.issues[0]?.message ?? "Invalid input");
+  }
+  const { entryId, date } = parsed.data;
+
+  const entry = await prisma.activityEntry.findUnique({ where: { id: entryId } });
+  if (!entry || entry.groupId !== group.id) {
+    throw new ApiDomainError("NOT_FOUND", "That activity row does not belong to your group");
+  }
+
+  const normalized = date || null;
+  if ((entry.date ?? null) === normalized) {
+    return { status: entry.status, date: entry.date ?? "", guideCleared: false };
+  }
+
+  const wasVerified = entry.status === "GUIDE_VERIFIED";
+  const snapshot = wasVerified
+    ? {
+        date: entry.date,
+        status: entry.status,
+        statusText: entry.statusText,
+        studentConfirmedAt: entry.studentConfirmedAt?.toISOString() ?? null,
+        studentConfirmedById: entry.studentConfirmedById,
+        guideVerifiedAt: entry.guideVerifiedAt?.toISOString() ?? null,
+        guideVerifiedById: entry.guideVerifiedById,
+        version: entry.version,
+      }
+    : null;
+
+  const data: Prisma.ActivityEntryUpdateInput = {
+    date: normalized,
+    version: { increment: 1 },
+    ...(wasVerified
+      ? {
+          status: "STUDENT_CONFIRMED",
+          guideVerifiedAt: null,
+          guideVerifiedById: null,
+        }
+      : {}),
+  };
+
+  return prisma.$transaction(async (tx) => {
+    if (snapshot) {
+      await tx.activityEntryHistory.create({
+        data: { entryId: entry.id, snapshot: toJson(snapshot), changedById: actor.id },
+      });
+    }
+    const updated = await tx.activityEntry.update({ where: { id: entry.id }, data });
+    await logAction(
+      {
+        userId: actor.id,
+        action: "ENTRY_DATE_UPDATE",
+        entity: "ActivityEntry",
+        entityId: entry.id,
+        before: { date: entry.date, status: entry.status, wasVerified },
+        after: { date: updated.date, status: updated.status },
+      },
+      tx,
+    );
+    return {
+      status: updated.status,
+      date: updated.date ?? "",
+      guideCleared: wasVerified,
+    };
+  });
 }
 
 export type ConfirmResult = {

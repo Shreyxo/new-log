@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Field,
   PaperBody,
@@ -15,7 +15,12 @@ import { SheetViewer, type CompletionDot } from "@/components/viewer/sheet-viewe
 import { SaveBadge, type SaveStatus } from "@/components/student/save-badge";
 import { ACTIVITY_MONTH_LABELS } from "@/lib/constants";
 import { signedBy } from "@/lib/format";
-import { confirmEntryAction, verifyEntryAction } from "@/lib/actions/activity-chart";
+import {
+  confirmEntryAction,
+  updateEntryDateAction,
+  verifyEntryAction,
+} from "@/lib/actions/activity-chart";
+import { registerActivityDateFlusher } from "@/lib/activity-date-flush";
 import type { ChartEntry } from "@/lib/services/activity-chart";
 
 export type ActivityChartMode = "student" | "guide" | "hod";
@@ -101,9 +106,18 @@ export function ActivityChartScreen({
   const [message, setMessage] = useState<string | null>(null);
   const [busyRows, setBusyRows] = useState<Record<string, boolean>>({});
 
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  const datesRef = useRef(dates);
+  datesRef.current = dates;
+  const dateTimersRef = useRef<Record<string, ReturnType<typeof setTimeout> | undefined>>({});
+  const dateInFlightRef = useRef<Record<string, Promise<void> | undefined>>({});
+
   useEffect(() => {
     setRows(entries);
-    setDates(Object.fromEntries(entries.map((entry) => [entry.id, entry.date])));
+    const nextDates = Object.fromEntries(entries.map((entry) => [entry.id, entry.date]));
+    setDates(nextDates);
+    datesRef.current = nextDates;
     setMarks(Object.fromEntries(entries.map((entry) => [entry.id, entry.statusText])));
   }, [entries, month]);
 
@@ -119,7 +133,107 @@ export function ActivityChartScreen({
   }
 
   function patchRow(id: string, next: Partial<ChartEntry>) {
-    setRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...next } : row)));
+    setRows((prev) => {
+      const updated = prev.map((row) => (row.id === id ? { ...row, ...next } : row));
+      rowsRef.current = updated;
+      return updated;
+    });
+  }
+
+  const persistRowDate = useCallback(async (entryId: string, rawValue: string) => {
+    const trimmed = rawValue.trim();
+    const currentRow = rowsRef.current.find((row) => row.id === entryId);
+    if (!currentRow || currentRow.date === trimmed) return;
+
+    // Wait for any earlier date write on this row before checking/saving again.
+    const previous = dateInFlightRef.current[entryId];
+    if (previous) {
+      await previous.catch(() => undefined);
+    }
+    const latestRow = rowsRef.current.find((row) => row.id === entryId);
+    const latestValue = (datesRef.current[entryId] ?? rawValue).trim();
+    if (!latestRow || latestRow.date === latestValue) return;
+
+    const task = (async () => {
+      setStatus("saving");
+      setMessage(null);
+      const result = await updateEntryDateAction({ entryId, date: latestValue });
+      if (result.success) {
+        patchRow(entryId, {
+          date: result.data.date,
+          status: result.data.status,
+          ...(result.data.guideCleared ? { guideSign: null } : {}),
+        });
+        setDates((prev) => {
+          if ((prev[entryId] ?? "").trim() !== latestValue) return prev;
+          const next = { ...prev, [entryId]: result.data.date };
+          datesRef.current = next;
+          return next;
+        });
+        setStatus("saved");
+      } else {
+        setStatus("error");
+        setMessage(result.error);
+      }
+    })();
+
+    dateInFlightRef.current[entryId] = task;
+    try {
+      await task;
+    } finally {
+      if (dateInFlightRef.current[entryId] === task) {
+        delete dateInFlightRef.current[entryId];
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (mode !== "student" || !editable || print) return;
+    return registerActivityDateFlusher(async () => {
+      for (const id of Object.keys(dateTimersRef.current)) {
+        clearTimeout(dateTimersRef.current[id]);
+        delete dateTimersRef.current[id];
+      }
+      const pendingSaves = rowsRef.current
+        .filter((row) => (datesRef.current[row.id] ?? "").trim() !== row.date)
+        .map((row) => persistRowDate(row.id, datesRef.current[row.id] ?? ""));
+      const inFlight = Object.values(dateInFlightRef.current).filter(
+        (promise): promise is Promise<void> => Boolean(promise),
+      );
+      await Promise.all([...pendingSaves, ...inFlight]);
+    });
+  }, [editable, mode, persistRowDate, print]);
+
+  useEffect(() => {
+    const timers = dateTimersRef.current;
+    return () => {
+      for (const id of Object.keys(timers)) {
+        clearTimeout(timers[id]);
+      }
+    };
+  }, []);
+
+  function handleDateChange(entryId: string, value: string) {
+    setDates((prev) => {
+      const next = { ...prev, [entryId]: value };
+      datesRef.current = next;
+      return next;
+    });
+    if (dateTimersRef.current[entryId]) {
+      clearTimeout(dateTimersRef.current[entryId]);
+    }
+    dateTimersRef.current[entryId] = setTimeout(() => {
+      delete dateTimersRef.current[entryId];
+      void persistRowDate(entryId, value);
+    }, 450);
+  }
+
+  function flushRowDate(entryId: string) {
+    if (dateTimersRef.current[entryId]) {
+      clearTimeout(dateTimersRef.current[entryId]);
+      delete dateTimersRef.current[entryId];
+    }
+    void persistRowDate(entryId, datesRef.current[entryId] ?? "");
   }
 
   async function confirm(row: ChartEntry) {
@@ -130,18 +244,30 @@ export function ActivityChartScreen({
       setMessage("Choose Complete or Incomplete before confirming.");
       return;
     }
+    if (dateTimersRef.current[row.id]) {
+      clearTimeout(dateTimersRef.current[row.id]);
+      delete dateTimersRef.current[row.id];
+    }
+    const inFlight = dateInFlightRef.current[row.id];
+    if (inFlight) {
+      await inFlight.catch(() => undefined);
+    }
     setRowBusy(row.id, true);
     setStatus("saving");
     setMessage(null);
     try {
-      const nextDate = dates[row.id] ?? "";
+      const nextDate = datesRef.current[row.id] ?? dates[row.id] ?? "";
       const result = await confirmEntryAction({
         entryId: row.id,
         date: nextDate,
         statusText: mark,
       });
       if (result.success) {
-        setDates((prev) => ({ ...prev, [row.id]: result.data.date }));
+        setDates((prev) => {
+          const next = { ...prev, [row.id]: result.data.date };
+          datesRef.current = next;
+          return next;
+        });
         patchRow(row.id, {
           status: result.data.status,
           statusText: mark,
@@ -208,7 +334,7 @@ export function ActivityChartScreen({
               const mark = marks[row.id] ?? null;
               const isBusy = Boolean(busyRows[row.id]);
               const isDirty =
-                (dates[row.id] ?? "") !== row.date || mark !== row.statusText;
+                (dates[row.id] ?? "").trim() !== row.date || mark !== row.statusText;
               return (
                 <PaperRow key={row.id}>
                   <PaperTd style={{ textAlign: "center" }}>{row.sortOrder}</PaperTd>
@@ -216,10 +342,9 @@ export function ActivityChartScreen({
                     <Field
                       value={dates[row.id] ?? ""}
                       onValueChange={
-                        dateEditable
-                          ? (value) => setDates((prev) => ({ ...prev, [row.id]: value }))
-                          : undefined
+                        dateEditable ? (value) => handleDateChange(row.id, value) : undefined
                       }
+                      onBlur={dateEditable ? () => flushRowDate(row.id) : undefined}
                       readOnly={!dateEditable}
                       ariaLabel={`Row ${row.sortOrder} date`}
                     />

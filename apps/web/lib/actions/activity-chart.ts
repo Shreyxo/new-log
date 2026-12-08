@@ -5,9 +5,11 @@ import { getCurrentUser } from "@/lib/permissions";
 import { AppError } from "@/lib/errors";
 import {
   confirmEntry,
+  updateEntryDate,
   verifyEntry,
   type ActivityChartActor,
   type ConfirmResult,
+  type UpdateDateResult,
   type VerifyResult,
 } from "@/lib/services/activity-chart";
 
@@ -29,6 +31,18 @@ function toError(error: unknown): string {
   if (error instanceof AppError) return error.message;
   console.error("activity-chart action failed", error);
   return "Something went wrong. Please try again.";
+}
+
+export async function updateEntryDateAction(input: unknown): Promise<ActivityChartResult<UpdateDateResult>> {
+  try {
+    const data = await updateEntryDate(await chartActor(), input);
+    revalidatePath("/student/activity", "layout");
+    revalidatePath("/guide/activity", "layout");
+    revalidatePath("/hod/activity", "layout");
+    return { success: true, data };
+  } catch (error) {
+    return { success: false, error: toError(error) };
+  }
 }
 
 export async function confirmEntryAction(input: unknown): Promise<ActivityChartResult<ConfirmResult>> {

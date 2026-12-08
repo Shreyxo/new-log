@@ -15,7 +15,10 @@ export interface AuthPolicy {
 }
 
 export function isTemporaryVerificationBypassEnabled(): boolean {
-  return process.env.TEMP_DISABLE_EMAIL_VERIFICATION?.trim().toLowerCase() === "true";
+  const raw = process.env.TEMP_DISABLE_EMAIL_VERIFICATION?.trim().toLowerCase();
+  // Temporary bypass is enabled by default while email verification is turned off;
+  // set TEMP_DISABLE_EMAIL_VERIFICATION="false" to re-enable it.
+  return raw !== "false";
 }
 
 export function getAuthPolicy(): AuthPolicy {

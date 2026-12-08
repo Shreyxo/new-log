@@ -111,7 +111,7 @@ function isAllowedEmail(email: string): boolean {
 }
 
 export function emailVerificationRequired(): boolean {
-  return process.env.REQUIRE_EMAIL_VERIFICATION !== "false";
+  return getAuthPolicy().studentVerificationRequired;
 }
 
 export const passwordSchema = z

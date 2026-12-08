@@ -24,6 +24,7 @@ export type MonthChart = {
   entries: ChartEntry[];
 };
 export type ConfirmResult = { status: string; date: string; studentName: string | null; studentConfirmedAt: string };
+export type UpdateDateResult = { status: string; date: string; guideCleared: boolean };
 export type VerifyResult = { status: string; guideName: string | null; guideVerifiedAt: string };
 
 const GUIDE_GROUP_ARGS = {
@@ -59,6 +60,12 @@ export function listGuideChartGroups(_guideId: string) {
 }
 export function listChartQueue() {
   return backendApi<QueueChartGroup[]>("/v1/activity-charts/hod-queue");
+}
+export function updateEntryDate(_actor: ActivityChartActor, input: unknown) {
+  return backendApi<UpdateDateResult>("/v1/activity-charts/date", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 }
 export function confirmEntry(_actor: ActivityChartActor, input: unknown) {
   return backendApi<ConfirmResult>("/v1/activity-charts/confirm", {

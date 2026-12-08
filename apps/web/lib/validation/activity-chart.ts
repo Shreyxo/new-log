@@ -15,6 +15,13 @@ export const confirmEntrySchema = z.object({
 
 export type ConfirmEntryInput = z.infer<typeof confirmEntrySchema>;
 
+export const updateEntryDateSchema = z.object({
+  entryId: z.string().min(1),
+  date: z.string().trim().max(60, "Date is too long").default(""),
+});
+
+export type UpdateEntryDateInput = z.infer<typeof updateEntryDateSchema>;
+
 export const verifyEntrySchema = z.object({
   entryId: z.string().min(1),
 });

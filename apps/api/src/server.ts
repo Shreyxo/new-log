@@ -42,6 +42,7 @@ import {
   getStudentChartGroupId,
   listChartQueue,
   listGuideChartGroups,
+  updateEntryDate,
   verifyEntry,
   type ActivityChartActor,
   type ActivityMonth,
@@ -509,6 +510,8 @@ async function handleApiRequest(request: IncomingMessage, response: ServerRespon
           decodeURIComponent(monthMatch[1]!),
           decodeURIComponent(monthMatch[2]!) as ActivityMonth,
         ));
+      } else if (method === "POST" && pathname === "/v1/activity-charts/date") {
+        sendJson(response, 200, await updateEntryDate(actor, await readJson(request)));
       } else if (method === "POST" && pathname === "/v1/activity-charts/confirm") {
         sendJson(response, 200, await confirmEntry(actor, await readJson(request)));
       } else if (method === "POST" && pathname === "/v1/activity-charts/verify") {

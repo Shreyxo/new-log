@@ -3,6 +3,7 @@ import { AuthError, verifyEmail } from "@/lib/services/auth";
 import { getAuthPolicy } from "@/lib/auth-policy";
 import { VerifyEmailView } from "@/components/auth/verify-email-view";
 
+export const dynamic = "force-dynamic";
 export const metadata = { title: "Verify email — Digital BE Log Book" };
 
 export default async function VerifyEmailPage({
