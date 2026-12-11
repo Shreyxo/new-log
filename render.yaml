@@ -39,27 +39,25 @@ services:
         sync: false
       - key: EMAIL_FROM
         sync: false
-      - key: BREVO_SMTP_HOST
-        sync: false
-      - key: BREVO_SMTP_PORT
-        sync: false
-      - key: BREVO_SMTP_USER
-        sync: false
-      - key: BREVO_SMTP_PASSWORD
-        sync: false
-      - key: BREVO_API_KEY
-        sync: false
       - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT
         sync: false
+      - key: SMTP_SECURE
+        sync: false
       - key: SMTP_USER
         sync: false
-      - key: SMTP_PASSWORD
+      - key: SMTP_PASS
         sync: false
       - key: RESEND_API_KEY
         sync: false
       - key: REQUIRE_EMAIL_VERIFICATION
         sync: false
       - key: ALLOWED_EMAIL_DOMAIN
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: NEXTAUTH_SECRET
         sync: false
