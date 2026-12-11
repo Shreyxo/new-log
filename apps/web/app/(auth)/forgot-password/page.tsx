@@ -15,7 +15,7 @@ export default function ForgotPasswordPage() {
         <CardTitle>Forgot password</CardTitle>
         <CardDescription>
           {emailRecoveryEnabled
-            ? "We will email you a single-use reset link."
+            ? "Enter your email to receive a 6-digit password reset code."
             : "Password recovery requires administrator assistance right now."}
         </CardDescription>
       </CardHeader>

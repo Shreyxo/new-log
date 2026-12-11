@@ -1,7 +1,3 @@
-/**
- * Reusable, responsive email templates for Logbook authentication (web workspace).
- */
-
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")
@@ -19,10 +15,12 @@ export interface EmailContent {
 
 export function buildVerificationEmail(params: {
   name?: string;
-  verificationUrl: string;
+  otp: string;
+  expiresInMinutes?: number;
 }): EmailContent {
   const safeName = params.name ? escapeHtml(params.name.trim()) : "";
-  const safeUrl = params.verificationUrl.trim();
+  const safeOtp = escapeHtml(params.otp.trim());
+  const minutes = params.expiresInMinutes ?? 10;
   const subject = "Verify Your Email — Digital BE Project Logbook";
   const greeting = safeName ? `Hello ${safeName},` : "Hello,";
   const textGreeting = params.name ? `Hello ${params.name.trim()},` : "Hello,";
@@ -32,10 +30,10 @@ export function buildVerificationEmail(params: {
     "",
     "Thank you for registering for the Digital BE Project Logbook (Department of Computer Engineering, APCOE&R).",
     "",
-    "Click the link below to verify your email address and activate your account:",
-    safeUrl,
+    `Your 6-digit email verification code is: ${params.otp.trim()}`,
     "",
-    "This verification link expires in 30 minutes.",
+    `This code expires in ${minutes} minutes and can only be used once.`,
+    "Do not share this code with anyone.",
     "",
     "If you did not create this account, you can safely ignore this email.",
     "",
@@ -59,20 +57,16 @@ export function buildVerificationEmail(params: {
     <div style="padding: 32px 24px;">
       <p style="margin: 0 0 16px 0; font-size: 15px; line-height: 1.5;">${greeting}</p>
       <p style="margin: 0 0 20px 0; font-size: 15px; line-height: 1.5;">
-        Thank you for registering for the <strong>Digital BE Project Logbook</strong>. Click the button below to verify your email address and activate your account.
+        Thank you for registering for the <strong>Digital BE Project Logbook</strong>. Enter the 6-digit verification code below along with your email and password to activate your account:
       </p>
       <div style="margin: 28px 0; text-align: center;">
-        <a href="${safeUrl}" style="background-color: #000000; color: #ffffff; text-decoration: none; padding: 13px 32px; border-radius: 4px; font-size: 15px; font-weight: 600; display: inline-block;">Verify Email</a>
+        <div style="display: inline-block; background-color: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 6px; padding: 14px 28px; font-family: monospace; font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #0f172a;">
+          ${safeOtp}
+        </div>
       </div>
-      <p style="margin: 24px 0 12px 0; font-size: 13px; color: #64748b;">
-        If the button does not work, copy and paste this URL into your browser:
-      </p>
-      <p style="margin: 0 0 24px 0; font-size: 12px; word-break: break-all; background-color: #f1f5f9; padding: 10px; border-radius: 4px;">
-        <a href="${safeUrl}" style="color: #0f172a;">${safeUrl}</a>
-      </p>
       <p style="margin: 0; font-size: 13px; color: #64748b; line-height: 1.5;">
-        If you did not create this account, you can safely ignore this email.<br>
-        <strong>This link expires in 30 minutes.</strong>
+        <strong>This code expires in ${minutes} minutes</strong> and can only be used once. Never share this code with anyone.<br>
+        If you did not create this account, you can safely ignore this email.
       </p>
     </div>
     <div style="background-color: #f8fafc; padding: 16px 24px; text-align: center; border-top: 1px solid #e2e8f0; font-size: 11px; color: #64748b;">
@@ -88,11 +82,13 @@ export function buildVerificationEmail(params: {
 
 export function buildPasswordResetEmail(params: {
   name?: string;
-  resetUrl: string;
+  otp: string;
+  expiresInMinutes?: number;
 }): EmailContent {
   const safeName = params.name ? escapeHtml(params.name.trim()) : "";
-  const safeUrl = params.resetUrl.trim();
-  const subject = "Reset Your Logbook Password";
+  const safeOtp = escapeHtml(params.otp.trim());
+  const minutes = params.expiresInMinutes ?? 10;
+  const subject = "Password Reset Code — Digital BE Project Logbook";
   const greeting = safeName ? `Hello ${safeName},` : "Hello,";
   const textGreeting = params.name ? `Hello ${params.name.trim()},` : "Hello,";
 
@@ -101,10 +97,10 @@ export function buildPasswordResetEmail(params: {
     "",
     "We received a request to reset your Digital BE Project Logbook password.",
     "",
-    "Click the link below to reset your password:",
-    safeUrl,
+    `Your 6-digit password reset code is: ${params.otp.trim()}`,
     "",
-    "This password reset link expires in 30 minutes.",
+    `This code expires in ${minutes} minutes and can only be used once.`,
+    "Do not share this code with anyone.",
     "",
     "If you did not request this password reset, you can safely ignore this email. Your current password remains unchanged.",
     "",
@@ -128,20 +124,16 @@ export function buildPasswordResetEmail(params: {
     <div style="padding: 32px 24px;">
       <p style="margin: 0 0 16px 0; font-size: 15px; line-height: 1.5;">${greeting}</p>
       <p style="margin: 0 0 20px 0; font-size: 15px; line-height: 1.5;">
-        We received a request to reset your <strong>Digital BE Project Logbook</strong> password. Click the button below to choose a new password.
+        We received a request to reset your <strong>Digital BE Project Logbook</strong> password. Use the 6-digit code below to choose a new password:
       </p>
       <div style="margin: 28px 0; text-align: center;">
-        <a href="${safeUrl}" style="background-color: #000000; color: #ffffff; text-decoration: none; padding: 13px 32px; border-radius: 4px; font-size: 15px; font-weight: 600; display: inline-block;">Reset Password</a>
+        <div style="display: inline-block; background-color: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 6px; padding: 14px 28px; font-family: monospace; font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #0f172a;">
+          ${safeOtp}
+        </div>
       </div>
-      <p style="margin: 24px 0 12px 0; font-size: 13px; color: #64748b;">
-        If the button does not work, copy and paste this URL into your browser:
-      </p>
-      <p style="margin: 0 0 24px 0; font-size: 12px; word-break: break-all; background-color: #f1f5f9; padding: 10px; border-radius: 4px;">
-        <a href="${safeUrl}" style="color: #0f172a;">${safeUrl}</a>
-      </p>
       <p style="margin: 0; font-size: 13px; color: #64748b; line-height: 1.5;">
-        If you did not request this password reset, you can safely ignore this email.<br>
-        <strong>This link expires in 30 minutes.</strong>
+        <strong>This code expires in ${minutes} minutes</strong> and can only be used once. Never share this code with anyone.<br>
+        If you did not request this password reset, you can safely ignore this email.
       </p>
     </div>
     <div style="background-color: #f8fafc; padding: 16px 24px; text-align: center; border-top: 1px solid #e2e8f0; font-size: 11px; color: #64748b;">

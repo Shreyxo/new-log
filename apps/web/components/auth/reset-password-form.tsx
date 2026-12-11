@@ -1,23 +1,24 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/auth/password-input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { resetPasswordAction } from "@/lib/actions/auth";
+import { otpSchema, passwordSchema } from "@/lib/validation/auth";
 
 const formSchema = z
   .object({
-    password: z
-      .string()
-      .min(8, "Password must be at least 8 characters")
-      .max(72, "Password is too long"),
+    email: z.string().trim().toLowerCase().email("Enter a valid email address"),
+    otp: otpSchema,
+    password: passwordSchema,
     confirm: z.string().min(1, "Please confirm your password"),
   })
   .refine((data) => data.password === data.confirm, {
@@ -27,7 +28,19 @@ const formSchema = z
 
 type Values = z.infer<typeof formSchema>;
 
-export function ResetPasswordForm({ token }: { token: string }) {
+export function ResetPasswordForm({
+  initialEmail = "",
+  onResend,
+  resendCooldown = 0,
+  isResending = false,
+  resendStatus = null,
+}: {
+  initialEmail?: string;
+  onResend?: (email: string) => void;
+  resendCooldown?: number;
+  isResending?: boolean;
+  resendStatus?: string | null;
+}) {
   const router = useRouter();
   const [formError, setFormError] = useState<string | null>(null);
   const [doneMessage, setDoneMessage] = useState<string | null>(null);
@@ -35,15 +48,27 @@ export function ResetPasswordForm({ token }: { token: string }) {
   const {
     register,
     handleSubmit,
+    getValues,
+    setValue,
     formState: { errors, isSubmitting },
   } = useForm<Values>({
     resolver: zodResolver(formSchema),
-    defaultValues: { password: "", confirm: "" },
+    defaultValues: { email: initialEmail, otp: "", password: "", confirm: "" },
   });
+
+  useEffect(() => {
+    if (initialEmail) {
+      setValue("email", initialEmail);
+    }
+  }, [initialEmail, setValue]);
 
   async function onSubmit(values: Values) {
     setFormError(null);
-    const result = await resetPasswordAction({ token, password: values.password });
+    const result = await resetPasswordAction({
+      email: values.email,
+      otp: values.otp,
+      password: values.password,
+    });
     if (!result.success) {
       setFormError(result.error);
       return;
@@ -69,20 +94,42 @@ export function ResetPasswordForm({ token }: { token: string }) {
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
       {formError ? (
         <Alert variant="destructive">
-          <AlertDescription>
-            <div className="space-y-2">
-              <p>{formError}</p>
-              {formError.includes("expired") || formError.includes("invalid") ? (
-                <div className="pt-1">
-                  <Button asChild variant="outline" size="sm" className="text-xs">
-                    <Link href="/forgot-password">Request a new reset link</Link>
-                  </Button>
-                </div>
-              ) : null}
-            </div>
-          </AlertDescription>
+          <AlertDescription>{formError}</AlertDescription>
         </Alert>
       ) : null}
+
+      {resendStatus ? (
+        <Alert>
+          <AlertDescription>{resendStatus}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      <div className="space-y-1">
+        <Label htmlFor="reset-email">College email</Label>
+        <Input
+          id="reset-email"
+          type="email"
+          autoComplete="email"
+          placeholder="e.g. student@apcoer.edu.in"
+          {...register("email")}
+        />
+        {errors.email ? <p className="text-xs text-destructive">{errors.email.message}</p> : null}
+      </div>
+
+      <div className="space-y-1">
+        <Label htmlFor="reset-otp">6-digit reset code</Label>
+        <Input
+          id="reset-otp"
+          type="text"
+          inputMode="numeric"
+          maxLength={6}
+          autoComplete="one-time-code"
+          placeholder="123456"
+          className="font-mono tracking-widest"
+          {...register("otp")}
+        />
+        {errors.otp ? <p className="text-xs text-destructive">{errors.otp.message}</p> : null}
+      </div>
 
       <div className="space-y-1">
         <Label htmlFor="password">New password</Label>
@@ -115,6 +162,23 @@ export function ResetPasswordForm({ token }: { token: string }) {
       <Button type="submit" className="w-full" disabled={isSubmitting}>
         {isSubmitting ? "Resetting password…" : "Reset password"}
       </Button>
+
+      {onResend ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => onResend(getValues("email"))}
+          disabled={isResending || resendCooldown > 0}
+          className="w-full text-xs"
+        >
+          {isResending
+            ? "Sending…"
+            : resendCooldown > 0
+              ? `Resend code available in ${resendCooldown}s`
+              : "Resend code"}
+        </Button>
+      ) : null}
 
       <div className="text-center pt-2">
         <Link href="/login" className="text-xs text-muted-foreground hover:underline">

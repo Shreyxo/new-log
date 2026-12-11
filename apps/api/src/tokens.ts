@@ -1,24 +1,50 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 
 /**
- * Tokens for email verification and password reset.
+ * Cryptographically secure 6-digit OTP generation and hashing for
+ * signup email verification and password reset.
  *
- * The raw token goes in the emailed link; only its SHA-256 hash is stored, so a
- * database leak does not reveal usable links. A fresh token is always required
- * (single use: `usedAt` is set the moment it is consumed).
+ * Signup and reset codes are kept separate both by table and by purpose
+ * prefix in the hash. Only SHA-256 hashes are persisted.
  */
 
-export function generateToken(bytes = 32): string {
-  return randomBytes(bytes).toString("hex");
+export type OtpPurpose = "SIGNUP" | "RESET";
+
+export const OTP_LENGTH = 6;
+export const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
+export const OTP_MAX_ATTEMPTS = 5;
+export const OTP_RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds
+export const PASSWORD_RESET_DAILY_LIMIT = 5;
+export const PASSWORD_RESET_DAILY_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+export function generateOtp(): string {
+  return randomInt(0, 1_000_000).toString().padStart(OTP_LENGTH, "0");
 }
 
-export function hashToken(token: string): string {
-  return createHash("sha256").update(token).digest("hex");
+export function hashOtp(userId: string, purpose: OtpPurpose, otp: string): string {
+  return createHash("sha256")
+    .update(`${purpose}:${userId}:${otp.trim()}`)
+    .digest("hex");
 }
 
-/** Tokens expire after 30 minutes. */
-export const EMAIL_VERIFICATION_TTL_MS = 30 * 60 * 1000; // 30 minutes
-export const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000; // 30 minutes
+export function verifyOtpHash(
+  userId: string,
+  purpose: OtpPurpose,
+  otp: string,
+  expectedHash: string,
+): boolean {
+  const actual = Buffer.from(hashOtp(userId, purpose, otp), "hex");
+  let expected: Buffer;
+  try {
+    expected = Buffer.from(expectedHash, "hex");
+  } catch {
+    return false;
+  }
+  if (actual.length === 0 || actual.length !== expected.length) {
+    return false;
+  }
+  return timingSafeEqual(actual, expected);
+}
 
 export function expiresIn(ttlMs: number, from: Date = new Date()): Date {
   return new Date(from.getTime() + ttlMs);

@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { signIn, getSession } from "next-auth/react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -11,7 +10,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/auth/password-input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { signUpAction, resendVerificationAction } from "@/lib/actions/auth";
+import { VerifyEmailView } from "@/components/auth/verify-email-view";
+import { signUpAction } from "@/lib/actions/auth";
 import { signupSchema } from "@/lib/validation/auth";
 import { homeForRole } from "@/lib/roles";
 
@@ -25,12 +25,11 @@ export function SignupForm({
   temporaryBypassActive?: boolean;
 }) {
   const [formError, setFormError] = useState<string | null>(null);
-  const [done, setDone] = useState<{ verificationUrl?: string; message?: string } | null>(null);
-  const [registeredEmail, setRegisteredEmail] = useState<string>("");
-  const [isResending, setIsResending] = useState(false);
-  const [resendStatus, setResendStatus] = useState<string | null>(null);
-  const [resendDevUrl, setResendDevUrl] = useState<string | null>(null);
-  const [cooldown, setCooldown] = useState(0);
+  const [pendingVerification, setPendingVerification] = useState<{
+    email: string;
+    password: string;
+    message: string;
+  } | null>(null);
 
   const {
     register,
@@ -41,38 +40,8 @@ export function SignupForm({
     defaultValues: { name: "", email: "", rollNo: "", mobile: "", password: "" },
   });
 
-  async function handleResendVerification() {
-    if (!registeredEmail || temporaryBypassActive) return;
-    setIsResending(true);
-    setResendStatus(null);
-    setResendDevUrl(null);
-
-    const result = await resendVerificationAction({ email: registeredEmail });
-    setIsResending(false);
-
-    if (result.success) {
-      setResendStatus("A new verification link has been sent to your email.");
-      if (result.data.verificationUrl) {
-        setResendDevUrl(result.data.verificationUrl);
-      }
-      setCooldown(60);
-      const timer = setInterval(() => {
-        setCooldown((prev) => {
-          if (prev <= 1) {
-            clearInterval(timer);
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
-    } else {
-      setResendStatus(result.error);
-    }
-  }
-
   async function onSubmit(values: SignupValues) {
     setFormError(null);
-    setResendStatus(null);
 
     const result = await signUpAction(values);
     if (!result.success) {
@@ -80,7 +49,7 @@ export function SignupForm({
       return;
     }
 
-    if (temporaryBypassActive || !verificationRequired) {
+    if (temporaryBypassActive || !verificationRequired || !result.data.verificationRequired) {
       const signInResult = await signIn("credentials", {
         email: values.email,
         password: values.password,
@@ -98,64 +67,21 @@ export function SignupForm({
       return;
     }
 
-    setRegisteredEmail(values.email);
-    setDone(result.data);
+    setPendingVerification({
+      email: result.data.email || values.email,
+      password: values.password,
+      message: result.data.message,
+    });
   }
 
-  if (done) {
+  if (pendingVerification) {
     return (
-      <div className="space-y-4">
-        <Alert>
-          <AlertDescription>
-            {verificationRequired
-              ? done.message || "Your account has been created. Please check your email to verify your account."
-              : "Your account has been created. You can sign in right away."}
-          </AlertDescription>
-        </Alert>
-
-        {verificationRequired && !temporaryBypassActive ? (
-          <div className="space-y-2">
-            <p className="text-xs text-muted-foreground">
-              Didn&apos;t receive the email? Check your spam folder or click below to resend.
-            </p>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleResendVerification}
-              disabled={isResending || cooldown > 0}
-              className="w-full text-xs"
-            >
-              {isResending
-                ? "Sending…"
-                : cooldown > 0
-                  ? `Resend available in ${cooldown}s`
-                  : "Resend verification email"}
-            </Button>
-          </div>
-        ) : null}
-
-        {resendStatus ? (
-          <Alert>
-            <AlertDescription>{resendStatus}</AlertDescription>
-          </Alert>
-        ) : null}
-
-        {done.verificationUrl || resendDevUrl ? (
-          <Alert>
-            <AlertDescription>
-              <span className="font-medium">Development link:</span>{" "}
-              <Link className="underline" href={resendDevUrl || done.verificationUrl || "#"}>
-                Verify my email
-              </Link>
-            </AlertDescription>
-          </Alert>
-        ) : null}
-
-        <Button asChild className="w-full">
-          <Link href="/login">Go to sign in</Link>
-        </Button>
-      </div>
+      <VerifyEmailView
+        initialEmail={pendingVerification.email}
+        initialPassword={pendingVerification.password}
+        initialMessage={pendingVerification.message}
+        temporaryBypassActive={temporaryBypassActive}
+      />
     );
   }
 

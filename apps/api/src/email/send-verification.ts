@@ -4,18 +4,18 @@ import { sendEmail, type SendEmailResult } from "./transporter.js";
 export interface SendVerificationInput {
   to: string;
   name?: string;
-  verificationUrl: string;
+  otp: string;
 }
 
 export async function sendVerificationEmail(
   input: SendVerificationInput,
 ): Promise<SendEmailResult> {
   const emailDomain = input.to.split("@")[1] || "unknown";
-  console.info(`[AUTH] Verification email requested for domain=@${emailDomain}`);
+  console.info(`[AUTH] Verification OTP email requested for domain=@${emailDomain}`);
 
   const content = buildVerificationEmail({
     name: input.name,
-    verificationUrl: input.verificationUrl,
+    otp: input.otp,
   });
 
   const result = await sendEmail({
@@ -27,7 +27,7 @@ export async function sendVerificationEmail(
   });
 
   console.info(
-    `[AUTH] Verification email sent successfully: recipientDomain=@${emailDomain}, provider=${result.provider}, durationMs=${result.durationMs}`,
+    `[AUTH] Verification OTP email sent: recipientDomain=@${emailDomain}, provider=${result.provider}, durationMs=${result.durationMs}`,
   );
 
   return result;
