@@ -157,13 +157,10 @@ import {
 } from "./modules/gallery.js";
 import {
   authenticate,
-  authenticateWithFirebase,
-  signupStudentFirebase,
-  syncEmailVerification,
   requestPasswordReset,
   resetPassword,
   signupStudent,
-  verifyEmail,
+  verifyEmailOtp,
   resendVerificationEmail,
 } from "./modules/auth.js";
 
@@ -409,21 +406,6 @@ async function handleAuthRequest(
   }
 
   try {
-    if (method === "POST" && pathname === "/v1/auth/firebase-login") {
-      const body = (await readJson(request)) as { idToken?: string };
-      sendJson(response, 200, await authenticateWithFirebase(body.idToken ?? ""));
-      return true;
-    }
-    if (method === "POST" && pathname === "/v1/auth/signup-firebase") {
-      const body = await readJson(request);
-      sendJson(response, 200, await signupStudentFirebase(body));
-      return true;
-    }
-    if (method === "POST" && pathname === "/v1/auth/sync-email-verification") {
-      const body = (await readJson(request)) as { idToken?: string };
-      sendJson(response, 200, await syncEmailVerification(body.idToken ?? ""));
-      return true;
-    }
     if (method === "POST" && pathname === "/v1/auth/signup") {
       const body = await readJson(request);
       sendJson(response, 200, await signupStudent(body));
@@ -431,13 +413,7 @@ async function handleAuthRequest(
     }
     if (method === "POST" && pathname === "/v1/auth/login") {
       const body = (await readJson(request)) as { email?: string; password?: string };
-      sendJson(
-        response,
-        200,
-        await authenticate(body.email ?? "", body.password ?? "", {
-          disableFirebaseMigration: true,
-        }),
-      );
+      sendJson(response, 200, await authenticate(body.email ?? "", body.password ?? ""));
       return true;
     }
     if (method === "POST" && pathname === "/v1/auth/resend-verification") {
@@ -446,8 +422,8 @@ async function handleAuthRequest(
       return true;
     }
     if (method === "POST" && pathname === "/v1/auth/verify-email") {
-      const body = (await readJson(request)) as { token?: string };
-      sendJson(response, 200, await verifyEmail(body.token ?? ""));
+      const body = await readJson(request);
+      sendJson(response, 200, await verifyEmailOtp(body));
       return true;
     }
     if (method === "POST" && pathname === "/v1/auth/forgot-password") {
@@ -457,8 +433,7 @@ async function handleAuthRequest(
     }
     if (method === "POST" && pathname === "/v1/auth/reset-password") {
       const body = await readJson(request);
-      await resetPassword(body);
-      sendJson(response, 200, { success: true });
+      sendJson(response, 200, await resetPassword(body));
       return true;
     }
 

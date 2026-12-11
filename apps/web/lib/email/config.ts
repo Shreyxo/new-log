@@ -1,29 +1,18 @@
 /**
- * Centralized email configuration and provider detection for web workspace.
+ * Centralized Gmail SMTP email configuration for web workspace.
+ *
+ * Reads SMTP_USER and SMTP_PASS from environment variables:
+ *   - If EMAIL_PROVIDER="noop" (automated tests), emails are discarded silently.
+ *   - If SMTP_USER and SMTP_PASS are both set, sends via Nodemailer Gmail transport.
+ *   - If either is empty in development (NODE_ENV !== "production"), prints the OTP/email to the terminal.
+ *   - If either is empty in production (NODE_ENV === "production"), fails with an error.
  */
 
-export type EmailProviderType =
-  | "brevo-api"
-  | "smtp"
-  | "brevo"
-  | "resend"
-  | "console"
-  | "noop";
+export type EmailProviderType = "gmail" | "console" | "noop";
 
 export interface SmtpConfig {
-  host: string;
-  port: number;
   user: string;
   pass: string;
-  secure: boolean;
-}
-
-export interface BrevoApiConfig {
-  apiKey: string;
-}
-
-export interface ResendConfig {
-  apiKey: string;
 }
 
 export interface SenderAddress {
@@ -34,35 +23,18 @@ export interface SenderAddress {
 
 export function emailProvider(): EmailProviderType {
   const envProvider = (process.env.EMAIL_PROVIDER || "").trim().toLowerCase();
-  if (envProvider) {
-    if (
-      envProvider === "brevo-api" ||
-      envProvider === "smtp" ||
-      envProvider === "brevo" ||
-      envProvider === "resend" ||
-      envProvider === "console" ||
-      envProvider === "noop"
-    ) {
-      return envProvider as EmailProviderType;
-    }
+  if (envProvider === "noop") {
+    return "noop";
   }
 
-  if (process.env.BREVO_API_KEY?.trim() || process.env.BREVO_KEY?.trim()) {
-    return "brevo-api";
+  const user = process.env.SMTP_USER?.trim() || "";
+  const pass = process.env.SMTP_PASS?.trim() || "";
+  if (user && pass) {
+    return "gmail";
   }
 
-  const hasBrevoSmtp = Boolean(
-    process.env.BREVO_SMTP_USER?.trim() && process.env.BREVO_SMTP_PASSWORD?.trim(),
-  );
-  const hasGenericSmtp = Boolean(
-    process.env.SMTP_USER?.trim() && process.env.SMTP_PASSWORD?.trim(),
-  );
-  if (hasBrevoSmtp || hasGenericSmtp) {
-    return "smtp";
-  }
-
-  if (process.env.RESEND_API_KEY?.trim()) {
-    return "resend";
+  if (process.env.NODE_ENV === "production") {
+    return "gmail";
   }
 
   return "console";
@@ -72,77 +44,29 @@ export function isConsoleProvider(): boolean {
   return emailProvider() === "console";
 }
 
-export function exposesDevLinks(): boolean {
-  const provider = emailProvider();
-  return provider === "console" || provider === "noop";
-}
-
 export function getSmtpConfig(): SmtpConfig {
-  const host =
-    process.env.SMTP_HOST?.trim() ||
-    process.env.BREVO_SMTP_HOST?.trim() ||
-    "smtp-relay.brevo.com";
-  const port = Number(
-    process.env.SMTP_PORT?.trim() ||
-    process.env.BREVO_SMTP_PORT?.trim() ||
-    "587",
-  );
-  const user =
-    process.env.SMTP_USER?.trim() ||
-    process.env.BREVO_SMTP_USER?.trim() ||
-    "";
-  const pass =
-    process.env.SMTP_PASSWORD?.trim() ||
-    process.env.BREVO_SMTP_PASSWORD?.trim() ||
-    "";
+  const user = process.env.SMTP_USER?.trim() || "";
+  const pass = process.env.SMTP_PASS?.trim() || "";
 
   if (!user || !pass) {
     throw new Error(
-      "Missing SMTP credentials. Please configure BREVO_SMTP_USER and BREVO_SMTP_PASSWORD (or SMTP_USER and SMTP_PASSWORD).",
+      "Missing Gmail SMTP credentials: SMTP_USER and SMTP_PASS must be set.",
     );
   }
 
-  return {
-    host,
-    port,
-    user,
-    pass,
-    secure: port === 465,
-  };
-}
-
-export function getBrevoApiConfig(): BrevoApiConfig {
-  const apiKey = (
-    process.env.BREVO_API_KEY ||
-    process.env.BREVO_KEY ||
-    ""
-  ).trim();
-
-  if (!apiKey) {
-    throw new Error(
-      "Missing Brevo API key. Please configure BREVO_API_KEY in your environment variables.",
-    );
-  }
-
-  return { apiKey };
-}
-
-export function getResendConfig(): ResendConfig {
-  const apiKey = (process.env.RESEND_API_KEY || "").trim();
-  if (!apiKey) {
-    throw new Error(
-      "Missing Resend API key. Please configure RESEND_API_KEY in your environment variables.",
-    );
-  }
-  return { apiKey };
+  return { user, pass };
 }
 
 export function getSenderAddress(): SenderAddress {
   const raw = (process.env.EMAIL_FROM || "").trim();
+  const fallbackEmail = process.env.SMTP_USER?.trim().toLowerCase() || "no-reply@apcoer.edu.in";
+
   if (!raw) {
-    throw new Error(
-      'Set EMAIL_FROM in environment variables (e.g. "Digital BE Log Book <no-reply@apcoer.edu.in>").',
-    );
+    return {
+      name: "Digital BE Project Logbook",
+      email: fallbackEmail,
+      raw: `Digital BE Project Logbook <${fallbackEmail}>`,
+    };
   }
 
   const match = raw.match(/^(?:(?:"?([^"]*)"?\s*)?<?([^>]+)>?)$/);

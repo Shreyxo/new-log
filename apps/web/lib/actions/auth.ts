@@ -6,8 +6,7 @@ import {
   resetPassword,
   resendVerificationEmail,
   signupStudent,
-  signupStudentFirebase,
-  syncEmailVerification,
+  verifyEmailOtp,
 } from "@/lib/services/auth";
 import { getAuthPolicy } from "@/lib/auth-policy";
 import { RATE_LIMITS, rateLimit } from "@/lib/rate-limit";
@@ -29,7 +28,7 @@ function messageOf(error: unknown): string {
 
 export async function signUpAction(
   input: unknown,
-): Promise<ActionResult<{ userId: string; verificationUrl?: string; message: string }>> {
+): Promise<ActionResult<{ userId: string; email: string; verificationRequired: boolean; message: string }>> {
   const ip = clientIp();
   const limit = await rateLimit(`signup:${ip}`, RATE_LIMITS.signup.limit, RATE_LIMITS.signup.windowMs);
   if (!limit.ok) {
@@ -44,38 +43,17 @@ export async function signUpAction(
   }
 }
 
-export async function signUpFirebaseAction(
+export async function verifyEmailOtpAction(
   input: unknown,
-): Promise<ActionResult<{ userId: string; message: string }>> {
+): Promise<ActionResult<{ email: string; alreadyVerified?: boolean }>> {
   const ip = clientIp();
-  const limit = await rateLimit(`signup:${ip}`, RATE_LIMITS.signup.limit, RATE_LIMITS.signup.windowMs);
+  const limit = await rateLimit(`verify-otp:${ip}`, RATE_LIMITS.verifyOtp.limit, RATE_LIMITS.verifyOtp.windowMs);
   if (!limit.ok) {
-    return { success: false, error: "Too many sign-up attempts. Please try again later." };
+    return { success: false, error: "Too many verification attempts. Please try again later." };
   }
 
   try {
-    const data = await signupStudentFirebase(input);
-    return { success: true, data };
-  } catch (error) {
-    return { success: false, error: messageOf(error) };
-  }
-}
-
-export async function syncEmailVerificationAction(
-  idToken: string,
-): Promise<ActionResult<{ success: boolean; email: string; alreadyVerified?: boolean }>> {
-  const ip = clientIp();
-  const limit = await rateLimit(
-    `sync-verify:${ip}`,
-    RATE_LIMITS.resendVerification.limit,
-    RATE_LIMITS.resendVerification.windowMs,
-  );
-  if (!limit.ok) {
-    return { success: false, error: "Too many verification requests. Please try again later." };
-  }
-
-  try {
-    const data = await syncEmailVerification(idToken);
+    const data = await verifyEmailOtp(input);
     return { success: true, data };
   } catch (error) {
     return { success: false, error: messageOf(error) };
@@ -84,7 +62,7 @@ export async function syncEmailVerificationAction(
 
 export async function resendVerificationAction(
   input: unknown,
-): Promise<ActionResult<{ success: true; message: string; alreadyVerified?: boolean; verificationUrl?: string }>> {
+): Promise<ActionResult<{ success: true; message: string; alreadyVerified?: boolean }>> {
   if (!getAuthPolicy().emailRecoveryEnabled) {
     return {
       success: false,
@@ -112,7 +90,7 @@ export async function resendVerificationAction(
 
 export async function requestPasswordResetAction(
   input: unknown,
-): Promise<ActionResult<{ success: true; message: string; resetUrl?: string }>> {
+): Promise<ActionResult<{ success: true; message: string }>> {
   if (!getAuthPolicy().emailRecoveryEnabled) {
     return {
       success: false,

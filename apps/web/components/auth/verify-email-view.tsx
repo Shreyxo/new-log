@@ -1,33 +1,61 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PasswordInput } from "@/components/auth/password-input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { resendVerificationAction } from "@/lib/actions/auth";
+import { resendVerificationAction, verifyEmailOtpAction } from "@/lib/actions/auth";
+import { verifyEmailOtpSchema } from "@/lib/validation/auth";
+
+type VerifyValues = z.infer<typeof verifyEmailOtpSchema>;
 
 type Props = {
-  verifiedEmail: string | null;
-  alreadyVerified?: boolean;
-  errorMessage: string | null;
-  errorCode?: string | null;
+  initialEmail?: string;
+  initialPassword?: string;
+  initialMessage?: string;
   temporaryBypassActive?: boolean;
 };
 
 export function VerifyEmailView({
-  verifiedEmail,
-  alreadyVerified,
-  errorMessage,
-  errorCode,
+  initialEmail = "",
+  initialPassword = "",
+  initialMessage,
   temporaryBypassActive = false,
 }: Props) {
-  const [resendEmail, setResendEmail] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [verifiedEmail, setVerifiedEmail] = useState<string | null>(null);
+  const [alreadyVerified, setAlreadyVerified] = useState(false);
   const [resendStatus, setResendStatus] = useState<string | null>(null);
-  const [resendDevUrl, setResendDevUrl] = useState<string | null>(null);
   const [isResending, setIsResending] = useState(false);
   const [cooldown, setCooldown] = useState(0);
+
+  const {
+    register,
+    handleSubmit,
+    getValues,
+    formState: { errors, isSubmitting },
+  } = useForm<VerifyValues>({
+    resolver: zodResolver(verifyEmailOtpSchema),
+    defaultValues: {
+      email: initialEmail,
+      password: initialPassword,
+      otp: "",
+    },
+  });
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setInterval(() => {
+      setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldown]);
 
   if (temporaryBypassActive) {
     return (
@@ -44,14 +72,16 @@ export function VerifyEmailView({
     );
   }
 
-  async function handleResend(e: React.FormEvent) {
-    e.preventDefault();
-    const targetEmail = resendEmail.trim();
-    if (!targetEmail) return;
+  async function handleResend() {
+    const targetEmail = getValues("email").trim();
+    if (!targetEmail) {
+      setResendStatus("Enter your email address first to resend the code.");
+      return;
+    }
 
     setIsResending(true);
     setResendStatus(null);
-    setResendDevUrl(null);
+    setFormError(null);
 
     const result = await resendVerificationAction({ email: targetEmail });
     setIsResending(false);
@@ -60,27 +90,28 @@ export function VerifyEmailView({
       if (result.data.alreadyVerified) {
         setResendStatus("This email is already verified. You can sign in right away.");
       } else {
-        setResendStatus("A new verification link has been sent. Please check your inbox.");
-        if (result.data.verificationUrl) {
-          setResendDevUrl(result.data.verificationUrl);
-        }
+        setResendStatus(result.data.message);
         setCooldown(60);
-        const timer = setInterval(() => {
-          setCooldown((prev) => {
-            if (prev <= 1) {
-              clearInterval(timer);
-              return 0;
-            }
-            return prev - 1;
-          });
-        }, 1000);
       }
     } else {
       setResendStatus(result.error);
     }
   }
 
-  // 1. Successfully verified
+  async function onSubmit(values: VerifyValues) {
+    setFormError(null);
+    setResendStatus(null);
+
+    const result = await verifyEmailOtpAction(values);
+    if (!result.success) {
+      setFormError(result.error);
+      return;
+    }
+
+    setVerifiedEmail(result.data.email);
+    setAlreadyVerified(Boolean(result.data.alreadyVerified));
+  }
+
   if (verifiedEmail) {
     return (
       <div className="space-y-4">
@@ -92,7 +123,7 @@ export function VerifyEmailView({
               </span>
             ) : (
               <span>
-                Your email <span className="font-semibold">{verifiedEmail}</span> has been successfully verified! You can now sign in to access your Project Logbook.
+                Your email <span className="font-semibold">{verifiedEmail}</span> has been verified! You can now sign in to access your Project Logbook.
               </span>
             )}
           </AlertDescription>
@@ -104,82 +135,91 @@ export function VerifyEmailView({
     );
   }
 
-  // 2. Failed / Expired / Pending verification
-  const isExpired = errorCode === "EXPIRED_TOKEN" || errorMessage?.toLowerCase().includes("expired");
-
   return (
     <div className="space-y-4">
-      {errorMessage ? (
+      <Alert>
+        <AlertDescription>
+          {initialMessage ||
+            "Enter your registered email, password, and the 6-digit verification code sent to your email. The code expires in 10 minutes."}
+        </AlertDescription>
+      </Alert>
+
+      {formError ? (
         <Alert variant="destructive">
-          <AlertDescription>{errorMessage}</AlertDescription>
+          <AlertDescription>{formError}</AlertDescription>
         </Alert>
-      ) : (
+      ) : null}
+
+      {resendStatus ? (
         <Alert>
-          <AlertDescription>
-            Please check your email and click the verification link to activate your account.
-          </AlertDescription>
+          <AlertDescription>{resendStatus}</AlertDescription>
         </Alert>
-      )}
+      ) : null}
 
-      <div className="rounded border p-4 bg-muted/30 space-y-3">
-        <h3 className="text-sm font-medium">Request a new verification link</h3>
-        <p className="text-xs text-muted-foreground">
-          {isExpired
-            ? "Your verification link has expired. Enter your email to receive a fresh link."
-            : "Enter your registered college email address to receive a new verification link."}
-        </p>
+      <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+        <div className="space-y-1">
+          <Label htmlFor="verify-email">College email</Label>
+          <Input
+            id="verify-email"
+            type="email"
+            autoComplete="email"
+            placeholder="e.g. student@apcoer.edu.in"
+            {...register("email")}
+          />
+          {errors.email ? <p className="text-xs text-destructive">{errors.email.message}</p> : null}
+        </div>
 
-        <form onSubmit={handleResend} className="space-y-3">
-          <div className="space-y-1">
-            <Label htmlFor="resend-email" className="text-xs">
-              College email
-            </Label>
-            <Input
-              id="resend-email"
-              type="email"
-              placeholder="e.g. student@apcoer.edu.in"
-              value={resendEmail}
-              onChange={(e) => setResendEmail(e.target.value)}
-              required
-            />
-          </div>
+        <div className="space-y-1">
+          <Label htmlFor="verify-password">Password</Label>
+          <PasswordInput
+            id="verify-password"
+            autoComplete="current-password"
+            placeholder="Enter your account password"
+            {...register("password")}
+          />
+          {errors.password ? <p className="text-xs text-destructive">{errors.password.message}</p> : null}
+        </div>
 
-          <Button
-            type="submit"
-            variant="outline"
-            size="sm"
-            disabled={isResending || cooldown > 0 || !resendEmail.trim()}
-            className="w-full"
-          >
-            {isResending
-              ? "Sending…"
-              : cooldown > 0
-                ? `Resend available in ${cooldown}s`
-                : "Resend verification email"}
-          </Button>
-        </form>
+        <div className="space-y-1">
+          <Label htmlFor="verify-otp">6-digit verification code</Label>
+          <Input
+            id="verify-otp"
+            type="text"
+            inputMode="numeric"
+            maxLength={6}
+            autoComplete="one-time-code"
+            placeholder="123456"
+            className="font-mono tracking-widest"
+            {...register("otp")}
+          />
+          {errors.otp ? <p className="text-xs text-destructive">{errors.otp.message}</p> : null}
+        </div>
 
-        {resendStatus ? (
-          <Alert className="mt-2">
-            <AlertDescription className="text-xs">{resendStatus}</AlertDescription>
-          </Alert>
-        ) : null}
+        <Button type="submit" className="w-full" disabled={isSubmitting}>
+          {isSubmitting ? "Verifying…" : "Verify email"}
+        </Button>
+      </form>
 
-        {resendDevUrl ? (
-          <Alert className="mt-2">
-            <AlertDescription className="text-xs">
-              <span className="font-medium">Dev link:</span>{" "}
-              <Link className="underline" href={resendDevUrl}>
-                Verify my email
-              </Link>
-            </AlertDescription>
-          </Alert>
-        ) : null}
+      <div className="flex flex-col gap-2 pt-1">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={handleResend}
+          disabled={isResending || cooldown > 0}
+          className="w-full text-xs"
+        >
+          {isResending
+            ? "Sending…"
+            : cooldown > 0
+              ? `Resend code available in ${cooldown}s`
+              : "Resend code"}
+        </Button>
+
+        <Button asChild variant="ghost" size="sm" className="w-full text-xs">
+          <Link href="/login">Back to sign in</Link>
+        </Button>
       </div>
-
-      <Button asChild variant="outline" className="w-full">
-        <Link href="/login">Back to sign in</Link>
-      </Button>
     </div>
   );
 }

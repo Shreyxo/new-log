@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ResetPasswordForm } from "@/components/auth/reset-password-form";
 import { requestPasswordResetAction } from "@/lib/actions/auth";
 import { forgotPasswordSchema } from "@/lib/validation/auth";
 
@@ -19,8 +20,12 @@ export function ForgotPasswordForm({
 }: {
   emailRecoveryEnabled?: boolean;
 }) {
-  const [sent, setSent] = useState<{ resetUrl?: string } | null>(null);
+  const [requestedEmail, setRequestedEmail] = useState<string | null>(null);
+  const [genericMessage, setGenericMessage] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [cooldown, setCooldown] = useState(0);
+  const [isResending, setIsResending] = useState(false);
+  const [resendStatus, setResendStatus] = useState<string | null>(null);
 
   const {
     register,
@@ -30,6 +35,14 @@ export function ForgotPasswordForm({
     resolver: zodResolver(forgotPasswordSchema),
     defaultValues: { email: "" },
   });
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setInterval(() => {
+      setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldown]);
 
   if (!emailRecoveryEnabled) {
     return (
@@ -53,31 +66,44 @@ export function ForgotPasswordForm({
       setFormError(result.error);
       return;
     }
-    // Always show the generic message so the endpoint does not reveal registration.
-    setSent(result.data);
+    setRequestedEmail(values.email);
+    setGenericMessage(result.data.message);
+    setCooldown(60);
   }
 
-  if (sent) {
+  async function handleResend(email: string) {
+    const trimmed = email.trim();
+    if (!trimmed) return;
+
+    setIsResending(true);
+    setResendStatus(null);
+    const result = await requestPasswordResetAction({ email: trimmed });
+    setIsResending(false);
+
+    if (!result.success) {
+      setResendStatus(result.error);
+      return;
+    }
+    setResendStatus(result.data.message);
+    setCooldown(60);
+  }
+
+  if (requestedEmail) {
     return (
       <div className="space-y-4">
         <Alert>
           <AlertDescription>
-            If an account exists with this email address, a password reset link has been sent. This link expires in 30 minutes.
+            {genericMessage ||
+              "If an account exists with this email address, a 6-digit password reset code has been sent. It expires in 10 minutes."}
           </AlertDescription>
         </Alert>
-        {sent.resetUrl ? (
-          <Alert>
-            <AlertDescription>
-              <span className="font-medium">Development mode:</span>{" "}
-              <Link className="underline" href={sent.resetUrl}>
-                Reset my password
-              </Link>
-            </AlertDescription>
-          </Alert>
-        ) : null}
-        <Button asChild variant="outline" className="w-full">
-          <Link href="/login">Back to sign in</Link>
-        </Button>
+        <ResetPasswordForm
+          initialEmail={requestedEmail}
+          onResend={handleResend}
+          resendCooldown={cooldown}
+          isResending={isResending}
+          resendStatus={resendStatus}
+        />
       </div>
     );
   }
@@ -103,7 +129,7 @@ export function ForgotPasswordForm({
       </div>
 
       <Button type="submit" className="w-full" disabled={isSubmitting}>
-        {isSubmitting ? "Sending reset link…" : "Send password reset link"}
+        {isSubmitting ? "Sending reset code…" : "Send reset code"}
       </Button>
     </form>
   );

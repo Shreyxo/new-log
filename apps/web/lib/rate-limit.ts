@@ -85,7 +85,8 @@ export function resetRateLimits(): void {
 /** Common windows used by the auth endpoints. */
 export const RATE_LIMITS = {
   signup: { limit: 10, windowMs: 10 * 60 * 1000 },
+  verifyOtp: { limit: 10, windowMs: 10 * 60 * 1000 },
   login: { limit: 15, windowMs: 5 * 60 * 1000 },
-  passwordReset: { limit: 5, windowMs: 15 * 60 * 1000 },
-  resendVerification: { limit: 3, windowMs: 15 * 60 * 1000 },
+  passwordReset: { limit: 10, windowMs: 15 * 60 * 1000 },
+  resendVerification: { limit: 5, windowMs: 15 * 60 * 1000 },
 } as const;

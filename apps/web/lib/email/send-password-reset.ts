@@ -4,18 +4,18 @@ import { sendEmail, type SendEmailResult } from "./transporter";
 export interface SendPasswordResetInput {
   to: string;
   name?: string;
-  resetUrl: string;
+  otp: string;
 }
 
 export async function sendPasswordResetEmail(
   input: SendPasswordResetInput,
 ): Promise<SendEmailResult> {
   const emailDomain = input.to.split("@")[1] || "unknown";
-  console.info(`[AUTH] Password reset email requested for domain=@${emailDomain}`);
+  console.info(`[AUTH] Password reset OTP email requested for domain=@${emailDomain}`);
 
   const content = buildPasswordResetEmail({
     name: input.name,
-    resetUrl: input.resetUrl,
+    otp: input.otp,
   });
 
   const result = await sendEmail({
@@ -27,7 +27,7 @@ export async function sendPasswordResetEmail(
   });
 
   console.info(
-    `[AUTH] Password reset email sent successfully: recipientDomain=@${emailDomain}, provider=${result.provider}, durationMs=${result.durationMs}`,
+    `[AUTH] Password reset OTP email sent: recipientDomain=@${emailDomain}, provider=${result.provider}, durationMs=${result.durationMs}`,
   );
 
   return result;

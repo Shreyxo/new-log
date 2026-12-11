@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { signIn, getSession } from "next-auth/react";
 import { useForm } from "react-hook-form";
@@ -30,7 +30,6 @@ export function LoginForm({
   const [isUnverified, setIsUnverified] = useState(false);
   const [unverifiedEmail, setUnverifiedEmail] = useState("");
   const [resendStatus, setResendStatus] = useState<string | null>(null);
-  const [resendDevUrl, setResendDevUrl] = useState<string | null>(null);
   const [isResending, setIsResending] = useState(false);
   const [cooldown, setCooldown] = useState(0);
   const justRegistered = searchParams.get("registered") === "1";
@@ -45,14 +44,21 @@ export function LoginForm({
     defaultValues: { email: "", password: "" },
   });
 
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setInterval(() => {
+      setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldown]);
+
   async function handleResendVerification() {
     if (temporaryBypassActive || !verificationRequired) return;
-    const email = unverifiedEmail || getValues("email");
+    const email = (unverifiedEmail || getValues("email")).trim();
     if (!email) return;
 
     setIsResending(true);
     setResendStatus(null);
-    setResendDevUrl(null);
 
     const result = await resendVerificationAction({ email });
     setIsResending(false);
@@ -62,20 +68,8 @@ export function LoginForm({
         setResendStatus("Your email is already verified. You can sign in.");
         setIsUnverified(false);
       } else {
-        setResendStatus("Verification email sent! Check your inbox.");
-        if (result.data.verificationUrl) {
-          setResendDevUrl(result.data.verificationUrl);
-        }
+        setResendStatus(result.data.message);
         setCooldown(60);
-        const timer = setInterval(() => {
-          setCooldown((prev) => {
-            if (prev <= 1) {
-              clearInterval(timer);
-              return 0;
-            }
-            return prev - 1;
-          });
-        }, 1000);
       }
     } else {
       setResendStatus(result.error);
@@ -86,7 +80,6 @@ export function LoginForm({
     setFormError(null);
     setIsUnverified(false);
     setResendStatus(null);
-    setResendDevUrl(null);
 
     const result = await signIn("credentials", {
       email: values.email,
@@ -98,7 +91,7 @@ export function LoginForm({
       if (result?.error === "EMAIL_NOT_VERIFIED") {
         setIsUnverified(!temporaryBypassActive && verificationRequired);
         setUnverifiedEmail(values.email);
-        setFormError("Please verify your email address before signing in.");
+        setFormError("Please verify your email address with your 6-digit OTP before signing in.");
         return;
       }
       if (result?.error === "ACCOUNT_INACTIVE") {
@@ -143,7 +136,12 @@ export function LoginForm({
             <div className="space-y-2">
               <p>{formError}</p>
               {isUnverified ? (
-                <div className="pt-1">
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button asChild size="sm" className="text-xs">
+                    <Link href={`/verify-email?email=${encodeURIComponent(unverifiedEmail)}`}>
+                      Enter OTP to verify
+                    </Link>
+                  </Button>
                   <Button
                     type="button"
                     variant="outline"
@@ -156,7 +154,7 @@ export function LoginForm({
                       ? "Sending…"
                       : cooldown > 0
                         ? `Resend available in ${cooldown}s`
-                        : "Resend verification email"}
+                        : "Resend code"}
                   </Button>
                 </div>
               ) : null}
@@ -168,17 +166,6 @@ export function LoginForm({
       {resendStatus ? (
         <Alert>
           <AlertDescription>{resendStatus}</AlertDescription>
-        </Alert>
-      ) : null}
-
-      {resendDevUrl ? (
-        <Alert>
-          <AlertDescription>
-            <span className="font-medium">Dev link:</span>{" "}
-            <Link className="underline" href={resendDevUrl}>
-              Click to verify email
-            </Link>
-          </AlertDescription>
         </Alert>
       ) : null}
 

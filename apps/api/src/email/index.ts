@@ -1,10 +1,7 @@
 export {
   emailProvider,
   isConsoleProvider,
-  exposesDevLinks,
   getSmtpConfig,
-  getBrevoApiConfig,
-  getResendConfig,
   getSenderAddress,
   type EmailProviderType,
   type SenderAddress,

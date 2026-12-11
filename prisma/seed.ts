@@ -38,6 +38,7 @@ async function main() {
       mobile: HOD_CONFIG.mobile,
       passwordHash,
       active: true,
+      emailVerified: now,
       emailVerifiedAt: now,
     },
     create: {
@@ -46,6 +47,7 @@ async function main() {
       role: "HOD",
       mobile: HOD_CONFIG.mobile,
       passwordHash,
+      emailVerified: now,
       emailVerifiedAt: now,
       createdVia: "HOD_CREATED",
       active: true,
