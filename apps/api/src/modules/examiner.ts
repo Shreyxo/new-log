@@ -8,7 +8,7 @@ import {
   EXAMINER_RATINGS,
   type ExaminerRating,
 } from "../constants.js";
-import { notifyIfReadyForPdf } from "./notifications.js";
+import { triggerNotifyIfReadyForPdf } from "./notifications.js";
 
 export type ExaminerActor = { id: string; role: string; name?: string };
 
@@ -153,7 +153,7 @@ export async function getStudentExaminerGroupId(actor: ExaminerActor): Promise<s
 }
 
 export async function listGuideExaminerGroups(actor: ExaminerActor) {
-  if (actor.role !== "GUIDE") {
+  if (actor.role !== "GUIDE" && actor.role !== "HOD") {
     throw new ApiDomainError("FORBIDDEN", "Only guides can view assigned feedback groups", 403);
   }
   return prisma.group.findMany({
@@ -178,7 +178,7 @@ export async function listExaminerQueue(actor: ExaminerActor) {
 }
 
 export async function saveExaminerFeedback(actor: ExaminerActor, input: unknown): Promise<void> {
-  if (actor.role !== "GUIDE") {
+  if (actor.role !== "GUIDE" && actor.role !== "HOD") {
     throw new ApiDomainError("FORBIDDEN", "Only the project guide can record examiner feedback", 403);
   }
   const parsed = examinerFeedbackSchema.safeParse(input);
@@ -193,7 +193,7 @@ export async function saveExaminerFeedback(actor: ExaminerActor, input: unknown)
   });
   if (!group) throw new ApiDomainError("GROUP_NOT_FOUND", "Group not found", 404);
   if (group.guideId !== actor.id) {
-    throw new ApiDomainError("FORBIDDEN", "Only the guide assigned to this group can record its feedback", 403);
+    throw new ApiDomainError("FORBIDDEN", "Only the project guide assigned to this group can record its feedback", 403);
   }
   if (group.status === "PDF_GENERATED") {
     throw new ApiDomainError("LOCKED", "The log book is locked after the final PDF is generated", 409);
@@ -238,5 +238,5 @@ export async function saveExaminerFeedback(actor: ExaminerActor, input: unknown)
       tx,
     );
   });
-  await notifyIfReadyForPdf(groupId);
+  triggerNotifyIfReadyForPdf(groupId);
 }

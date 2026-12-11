@@ -6,17 +6,36 @@ import { z } from "zod";
 import { prisma } from "../db.js";
 import { fromJson, toJson } from "../json.js";
 import { ApiDomainError } from "../errors.js";
+import { validateDocumentBytes } from "../file-validation.js";
 import {
   CHECKLIST_ITEMS,
   COMPETITION_TYPES,
   RECORD_CONTENT_TYPES,
 } from "../constants.js";
-import { notifyIfReadyForPdf } from "./notifications.js";
+import { triggerNotifyIfReadyForPdf } from "./notifications.js";
 
 export type RecordsActor = { id: string; role: string; name?: string };
 
 const MAX_DOC_BYTES = 10 * 1024 * 1024; // 10 MB
 const ALLOWED_DOC_TYPES = ["application/pdf", "image/jpeg", "image/png"] as const;
+
+/** See group-info.ts: prefer Supabase in production even if the provider env is unset. */
+function useSupabaseStorage(): boolean {
+  if (process.env.UPLOAD_PROVIDER === "supabase") return true;
+  return Boolean(
+    process.env.NODE_ENV === "production" &&
+      process.env.SUPABASE_URL &&
+      process.env.SUPABASE_SERVICE_ROLE_KEY,
+  );
+}
+
+function privateBucket(): string {
+  return (
+    process.env.SUPABASE_PRIVATE_BUCKET ||
+    process.env.SUPABASE_BUCKET ||
+    ""
+  ).trim();
+}
 
 const idSchema = z.string().min(1);
 const shortText = (max: number, label: string) =>
@@ -87,20 +106,18 @@ async function persistDocument(
   subdir: string,
   baseName: string,
 ): Promise<string> {
-  if (!ALLOWED_DOC_TYPES.includes(contentType as (typeof ALLOWED_DOC_TYPES)[number])) {
-    throw new ApiDomainError("INVALID_FILE", "Only PDF, JPG or PNG files can be uploaded", 400);
-  }
+  const verifiedType = validateDocumentBytes(bytes);
   if (bytes.byteLength > MAX_DOC_BYTES) {
     throw new ApiDomainError("FILE_TOO_BIG", "Files must be at most 10 MB", 400);
   }
-  const ext = contentType === "application/pdf" ? "pdf" : contentType === "image/png" ? "png" : "jpg";
+  const ext = verifiedType === "application/pdf" ? "pdf" : verifiedType === "image/png" ? "png" : "jpg";
   const safeBase = baseName.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 60) || "file";
   const fileName = `${safeBase}-${Date.now()}-${randomBytes(4).toString("hex")}.${ext}`;
 
-  if (process.env.UPLOAD_PROVIDER === "supabase") {
+  if (useSupabaseStorage()) {
     const url = process.env.SUPABASE_URL ?? "";
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
-    const bucket = process.env.SUPABASE_PRIVATE_BUCKET ?? "";
+    const bucket = privateBucket();
     if (!url || !serviceKey || !bucket) {
       throw new ApiDomainError("UPLOAD_NOT_CONFIGURED", "Private uploads are not configured.", 500);
     }
@@ -110,7 +127,7 @@ async function persistDocument(
       headers: {
         authorization: `Bearer ${serviceKey}`,
         apikey: serviceKey,
-        "content-type": contentType,
+        "content-type": verifiedType,
         "x-upsert": "false",
       },
       body: new Uint8Array(bytes),
@@ -127,6 +144,22 @@ async function persistDocument(
   await mkdir(uploadDir, { recursive: true });
   await writeFile(path.join(uploadDir, fileName), bytes);
   return `/media/${subdir}/${fileName}`;
+}
+
+async function assertCanViewRecords(actor: RecordsActor, groupId: string): Promise<void> {
+  if (actor.role === "HOD" || actor.role === "SYSTEM" || actor.id === "system") {
+    return;
+  }
+  const group = await prisma.group.findUnique({
+    where: { id: groupId },
+    select: { guideId: true, members: { select: { userId: true } } },
+  });
+  if (!group) throw new ApiDomainError("GROUP_NOT_FOUND", "Group not found", 404);
+  const isMember = group.members.some((m) => m.userId === actor.id);
+  const isAssignedGuide = actor.role === "GUIDE" && group.guideId === actor.id;
+  if (!isMember && !isAssignedGuide) {
+    throw new ApiDomainError("FORBIDDEN", "You cannot view this group's records", 403);
+  }
 }
 
 async function myStudentGroup(actor: RecordsActor) {
@@ -177,7 +210,9 @@ export async function listCompetitions(
   actorOrGroupId: RecordsActor | string,
   maybeGroupId?: string,
 ) {
+  const actor = typeof actorOrGroupId === "string" ? null : actorOrGroupId;
   const groupId = typeof actorOrGroupId === "string" ? actorOrGroupId : maybeGroupId!;
+  if (actor) await assertCanViewRecords(actor, groupId);
   return prisma.competition.findMany({ where: { groupId }, orderBy: { createdAt: "asc" } });
 }
 
@@ -218,7 +253,7 @@ export async function saveCompetition(actor: RecordsActor, input: unknown) {
     );
     return saved;
   });
-  await notifyIfReadyForPdf(group.id);
+  triggerNotifyIfReadyForPdf(group.id);
   return created;
 }
 
@@ -259,7 +294,9 @@ export async function listPapers(
   actorOrGroupId: RecordsActor | string,
   maybeGroupId?: string,
 ) {
+  const actor = typeof actorOrGroupId === "string" ? null : actorOrGroupId;
   const groupId = typeof actorOrGroupId === "string" ? actorOrGroupId : maybeGroupId!;
+  if (actor) await assertCanViewRecords(actor, groupId);
   return prisma.paperPublication.findMany({ where: { groupId }, orderBy: { createdAt: "asc" } });
 }
 
@@ -300,7 +337,7 @@ export async function savePaper(actor: RecordsActor, input: unknown) {
     );
     return saved;
   });
-  await notifyIfReadyForPdf(group.id);
+  triggerNotifyIfReadyForPdf(group.id);
   return created;
 }
 
@@ -344,8 +381,11 @@ export async function getChecklist(
   groupIdOrTerm: string,
   maybeTerm?: string,
 ): Promise<ChecklistData> {
+  const actor = typeof actorOrGroupId === "string" ? null : actorOrGroupId;
   const groupId = typeof actorOrGroupId === "string" ? actorOrGroupId : groupIdOrTerm;
   const term = typeof actorOrGroupId === "string" ? groupIdOrTerm : maybeTerm!;
+
+  if (actor) await assertCanViewRecords(actor, groupId);
 
   const parsed = checklistTermSchema.safeParse(term);
   if (!parsed.success) throw new ApiDomainError("INVALID_INPUT", "Unknown checklist term", 400);
@@ -401,7 +441,7 @@ export async function setChecklist(actor: RecordsActor, input: unknown) {
       tx,
     );
   });
-  await notifyIfReadyForPdf(group.id);
+  triggerNotifyIfReadyForPdf(group.id);
   return items;
 }
 
@@ -412,8 +452,11 @@ export async function getContentPage(
   groupIdOrType: string,
   maybeType?: "RTM" | "COST",
 ) {
+  const actor = typeof actorOrGroupId === "string" ? null : actorOrGroupId;
   const groupId = typeof actorOrGroupId === "string" ? actorOrGroupId : groupIdOrType;
   const type = (typeof actorOrGroupId === "string" ? groupIdOrType : maybeType!) as "RTM" | "COST";
+
+  if (actor) await assertCanViewRecords(actor, groupId);
 
   const row = await prisma.contentPage.upsert({
     where: { groupId_type_sortOrder: { groupId, type, sortOrder: 0 } },
@@ -447,7 +490,7 @@ export async function saveContent(actor: RecordsActor, input: unknown) {
     );
     return saved;
   });
-  await notifyIfReadyForPdf(group.id);
+  triggerNotifyIfReadyForPdf(group.id);
   return updated;
 }
 
@@ -481,7 +524,9 @@ export async function listNotes(
   actorOrGroupId: RecordsActor | string,
   maybeGroupId?: string,
 ) {
+  const actor = typeof actorOrGroupId === "string" ? null : actorOrGroupId;
   const groupId = typeof actorOrGroupId === "string" ? actorOrGroupId : maybeGroupId!;
+  if (actor) await assertCanViewRecords(actor, groupId);
   return prisma.contentPage.findMany({
     where: { groupId, type: "NOTE" },
     orderBy: { sortOrder: "asc" },
@@ -553,6 +598,7 @@ export type GroupRecords = {
 };
 
 export async function getGroupRecords(actor: RecordsActor, groupId: string): Promise<GroupRecords> {
+  await assertCanViewRecords(actor, groupId);
   const group = await prisma.group.findUnique({ where: { id: groupId } });
   if (!group) throw new ApiDomainError("GROUP_NOT_FOUND", "Group not found", 404);
   const [competitions, papers, termI, termII, rtm, cost, notes] = await Promise.all([

@@ -1,36 +1,86 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { signIn, getSession } from "next-auth/react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/auth/password-input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { loginSchema } from "@/lib/validation/auth";
+import { resendVerificationAction } from "@/lib/actions/auth";
 import { homeForRole } from "@/lib/roles";
 
 type LoginValues = z.infer<typeof loginSchema>;
 
-export function LoginForm() {
-  const router = useRouter();
+export function LoginForm({
+  verificationRequired = true,
+  temporaryBypassActive = false,
+}: {
+  verificationRequired?: boolean;
+  temporaryBypassActive?: boolean;
+}) {
   const searchParams = useSearchParams();
   const [formError, setFormError] = useState<string | null>(null);
+  const [isUnverified, setIsUnverified] = useState(false);
+  const [unverifiedEmail, setUnverifiedEmail] = useState("");
+  const [resendStatus, setResendStatus] = useState<string | null>(null);
+  const [isResending, setIsResending] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+  const justRegistered = searchParams.get("registered") === "1";
+
   const {
     register,
     handleSubmit,
+    getValues,
     formState: { errors, isSubmitting },
   } = useForm<LoginValues>({
     resolver: zodResolver(loginSchema),
     defaultValues: { email: "", password: "" },
   });
 
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setInterval(() => {
+      setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldown]);
+
+  async function handleResendVerification() {
+    if (temporaryBypassActive || !verificationRequired) return;
+    const email = (unverifiedEmail || getValues("email")).trim();
+    if (!email) return;
+
+    setIsResending(true);
+    setResendStatus(null);
+
+    const result = await resendVerificationAction({ email });
+    setIsResending(false);
+
+    if (result.success) {
+      if (result.data.alreadyVerified) {
+        setResendStatus("Your email is already verified. You can sign in.");
+        setIsUnverified(false);
+      } else {
+        setResendStatus(result.data.message);
+        setCooldown(60);
+      }
+    } else {
+      setResendStatus(result.error);
+    }
+  }
+
   async function onSubmit(values: LoginValues) {
     setFormError(null);
+    setIsUnverified(false);
+    setResendStatus(null);
+
     const result = await signIn("credentials", {
       email: values.email,
       password: values.password,
@@ -38,24 +88,84 @@ export function LoginForm() {
     });
 
     if (!result || result.error) {
-      setFormError(
-        "Could not sign you in. Check your email and password, or verify your email address first.",
-      );
+      if (result?.error === "EMAIL_NOT_VERIFIED") {
+        setIsUnverified(!temporaryBypassActive && verificationRequired);
+        setUnverifiedEmail(values.email);
+        setFormError("Please verify your email address with your 6-digit OTP before signing in.");
+        return;
+      }
+      if (result?.error === "ACCOUNT_INACTIVE") {
+        setFormError("This account has been deactivated. Please contact your HOD.");
+        return;
+      }
+      if (result?.error === "RATE_LIMITED") {
+        setFormError("Too many sign in attempts. Please wait a few minutes and try again.");
+        return;
+      }
+      setFormError("Could not sign you in. Check your email and password.");
       return;
     }
 
     const session = await getSession();
     const next = searchParams.get("next");
-    const destination = next || homeForRole(session?.user?.role);
-    router.push(destination);
-    router.refresh();
+    const roleDestination = session?.user?.role ? homeForRole(session.user.role) : "/";
+    const destination = next || (roleDestination === "/login" ? "/" : roleDestination);
+
+    window.location.href = destination;
   }
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+      {temporaryBypassActive ? (
+        <Alert>
+          <AlertDescription>
+            Temporary notice: Email verification is currently disabled. Newly registered students can sign in immediately.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {justRegistered ? (
+        <Alert>
+          <AlertDescription>Your student account has been created. Sign in below.</AlertDescription>
+        </Alert>
+      ) : null}
+
       {formError ? (
-        <Alert variant="destructive">
-          <AlertDescription>{formError}</AlertDescription>
+        <Alert variant={isUnverified ? "default" : "destructive"}>
+          <AlertDescription>
+            <div className="space-y-2">
+              <p>{formError}</p>
+              {isUnverified ? (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button asChild size="sm" className="text-xs">
+                    <Link href={`/verify-email?email=${encodeURIComponent(unverifiedEmail)}`}>
+                      Enter OTP to verify
+                    </Link>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleResendVerification}
+                    disabled={isResending || cooldown > 0}
+                    className="text-xs"
+                  >
+                    {isResending
+                      ? "Sending…"
+                      : cooldown > 0
+                        ? `Resend available in ${cooldown}s`
+                        : "Resend code"}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {resendStatus ? (
+        <Alert>
+          <AlertDescription>{resendStatus}</AlertDescription>
         </Alert>
       ) : null}
 
@@ -66,7 +176,15 @@ export function LoginForm() {
       </div>
 
       <div className="space-y-1">
-        <Label htmlFor="password">Password</Label>
+        <div className="flex items-center justify-between">
+          <Label htmlFor="password">Password</Label>
+          <Link
+            href="/forgot-password"
+            className="text-xs text-muted-foreground hover:underline"
+          >
+            Forgot password?
+          </Link>
+        </div>
         <PasswordInput
           id="password"
           autoComplete="current-password"

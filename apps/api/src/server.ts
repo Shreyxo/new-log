@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { loadEnvFile } from "node:process";
 import { z } from "zod";
-import { readInternalIdentity } from "./auth.js";
+import { authenticateRequest, readInternalIdentity } from "./auth.js";
 import { prisma } from "./db.js";
 import { toJson } from "./json.js";
 import { ApiDomainError } from "./errors.js";
@@ -42,6 +42,7 @@ import {
   getStudentChartGroupId,
   listChartQueue,
   listGuideChartGroups,
+  updateEntryDate,
   verifyEntry,
   type ActivityChartActor,
   type ActivityMonth,
@@ -141,7 +142,9 @@ import {
   authorizeFileAccess,
   authorizeMediaPdf,
   checkPdfGate,
+  getGroupLogbookBundle,
   getPdfExport,
+  readAuthorizedFileContent,
   recordPdfExport,
   listGroupPdfExports,
   type PdfActor,
@@ -157,7 +160,8 @@ import {
   requestPasswordReset,
   resetPassword,
   signupStudent,
-  verifyEmail,
+  verifyEmailOtp,
+  resendVerificationEmail,
 } from "./modules/auth.js";
 
 
@@ -230,7 +234,7 @@ async function readBytes(request: IncomingMessage, maxBytes: number): Promise<Bu
 }
 
 async function authenticatedUser(request: IncomingMessage) {
-  const identity = readInternalIdentity(request);
+  const identity = await authenticateRequest(request);
   if (!identity) return null;
   const user = await prisma.user.findUnique({
     where: { id: identity.userId },
@@ -412,9 +416,14 @@ async function handleAuthRequest(
       sendJson(response, 200, await authenticate(body.email ?? "", body.password ?? ""));
       return true;
     }
+    if (method === "POST" && pathname === "/v1/auth/resend-verification") {
+      const body = await readJson(request);
+      sendJson(response, 200, await resendVerificationEmail(body));
+      return true;
+    }
     if (method === "POST" && pathname === "/v1/auth/verify-email") {
-      const body = (await readJson(request)) as { token?: string };
-      sendJson(response, 200, await verifyEmail(body.token ?? ""));
+      const body = await readJson(request);
+      sendJson(response, 200, await verifyEmailOtp(body));
       return true;
     }
     if (method === "POST" && pathname === "/v1/auth/forgot-password") {
@@ -424,8 +433,7 @@ async function handleAuthRequest(
     }
     if (method === "POST" && pathname === "/v1/auth/reset-password") {
       const body = await readJson(request);
-      await resetPassword(body);
-      sendJson(response, 200, { success: true });
+      sendJson(response, 200, await resetPassword(body));
       return true;
     }
 
@@ -477,6 +485,8 @@ async function handleApiRequest(request: IncomingMessage, response: ServerRespon
           decodeURIComponent(monthMatch[1]!),
           decodeURIComponent(monthMatch[2]!) as ActivityMonth,
         ));
+      } else if (method === "POST" && pathname === "/v1/activity-charts/date") {
+        sendJson(response, 200, await updateEntryDate(actor, await readJson(request)));
       } else if (method === "POST" && pathname === "/v1/activity-charts/confirm") {
         sendJson(response, 200, await confirmEntry(actor, await readJson(request)));
       } else if (method === "POST" && pathname === "/v1/activity-charts/verify") {
@@ -954,7 +964,7 @@ async function handleApiRequest(request: IncomingMessage, response: ServerRespon
         const map = await getGroupCompletions(body.groupIds ?? []);
         sendJson(response, 200, Object.fromEntries(map));
       } else if (method === "GET" && pathname === "/v1/completion/guide-overview") {
-        if (user.role !== "GUIDE") {
+        if (user.role !== "GUIDE" && user.role !== "HOD") {
           sendJson(response, 403, { error: "Only guides can view the guide overview." });
           return;
         }
@@ -990,12 +1000,15 @@ async function handleApiRequest(request: IncomingMessage, response: ServerRespon
     }
     const actor: PdfActor = { id: user.id, role: user.role };
     const gateMatch = pathname.match(/^\/v1\/pdf\/groups\/([^/]+)\/gate$/);
+    const bundleMatch = pathname.match(/^\/v1\/pdf\/groups\/([^/]+)\/bundle$/);
     const exportMatch = pathname.match(/^\/v1\/pdf\/exports\/([^/]+)$/);
     const exportsListMatch = pathname.match(/^\/v1\/pdf\/groups\/([^/]+)\/exports$/);
 
     try {
       if (method === "GET" && gateMatch) {
         sendJson(response, 200, await checkPdfGate(actor, decodeURIComponent(gateMatch[1]!)));
+      } else if (method === "GET" && bundleMatch) {
+        sendJson(response, 200, await getGroupLogbookBundle(actor, decodeURIComponent(bundleMatch[1]!)));
       } else if (method === "POST" && pathname === "/v1/pdf/exports") {
         const body = (await readJson(request)) as { groupId: string; storageRef: string };
         sendJson(response, 200, await recordPdfExport(actor, body.groupId, body.storageRef));
@@ -1032,6 +1045,15 @@ async function handleApiRequest(request: IncomingMessage, response: ServerRespon
       if (method === "GET" && pathname === "/v1/files/authorize") {
         const fileUrl = requestUrl.searchParams.get("fileUrl") ?? "";
         sendJson(response, 200, await authorizeFileAccess(actor, fileUrl));
+      } else if (method === "GET" && pathname === "/v1/files/content") {
+        const fileUrl = requestUrl.searchParams.get("fileUrl") ?? "";
+        const file = await readAuthorizedFileContent(actor, fileUrl);
+        response.writeHead(200, {
+          "content-type": file.contentType,
+          "content-length": String(file.bytes.byteLength),
+          "cache-control": "private, no-store",
+        });
+        response.end(file.bytes);
       } else if (method === "GET" && pathname === "/v1/files/authorize-media-pdf") {
         const fileUrl = requestUrl.searchParams.get("fileUrl") ?? "";
         sendJson(response, 200, await authorizeMediaPdf(actor, fileUrl));
@@ -1185,7 +1207,7 @@ const server = createServer((request, response) => {
   });
 });
 
-server.listen(port, "0.0.0.0", () => {
+server.listen(port, () => {
   console.log(`BE Log Book API listening on port ${port}`);
 });
 

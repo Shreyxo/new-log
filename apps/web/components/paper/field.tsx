@@ -5,6 +5,7 @@ import type { InputHTMLAttributes } from "react";
 export type FieldProps = {
   value?: string | number | null;
   onValueChange?: (value: string) => void;
+  onBlur?: () => void;
   readOnly?: boolean;
   missing?: boolean;
   /** Tailwind-independent inline width, e.g. "100%" or "120px". */
@@ -26,6 +27,7 @@ export type FieldProps = {
 export function Field({
   value,
   onValueChange,
+  onBlur,
   readOnly = false,
   missing = false,
   width = "100%",
@@ -69,6 +71,7 @@ export function Field({
             placeholder={placeholder}
             disabled={disabled}
             onChange={(e) => onValueChange?.(e.target.value)}
+            onBlur={onBlur}
             style={{
               position: "absolute",
               inset: 0,
@@ -109,6 +112,7 @@ export function Field({
       placeholder={placeholder}
       disabled={disabled}
       onChange={(e) => onValueChange?.(e.target.value)}
+      onBlur={onBlur}
     />
   );
 }

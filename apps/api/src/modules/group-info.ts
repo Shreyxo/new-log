@@ -5,10 +5,34 @@ import { z } from "zod";
 import { prisma } from "../db.js";
 import { toJson } from "../json.js";
 import { ApiDomainError } from "../errors.js";
+import { validateImageBytes } from "../file-validation.js";
 
 export type GroupInfoActor = { id: string; role: string };
 
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Production hosts (Render/Vercel) have an ephemeral filesystem. If the provider
+ * was left at its local default but Supabase credentials exist, persist uploads
+ * remotely instead of losing them on the next deploy/restart.
+ */
+function useSupabaseStorage(): boolean {
+  if (process.env.UPLOAD_PROVIDER === "supabase") return true;
+  return Boolean(
+    process.env.NODE_ENV === "production" &&
+      process.env.SUPABASE_URL &&
+      process.env.SUPABASE_SERVICE_ROLE_KEY,
+  );
+}
+
+function privateBucket(): string {
+  return (
+    process.env.SUPABASE_PRIVATE_BUCKET ||
+    process.env.SUPABASE_BUCKET ||
+    ""
+  ).trim();
+}
+
 const coverSchema = z.object({
   department: z.string().trim().max(80, "Department is too long").optional().or(z.literal("")),
   academicYear: z.string().trim().max(20, "Academic year is too long").optional().or(z.literal("")),
@@ -154,10 +178,10 @@ export async function updateMember(actor: GroupInfoActor, input: unknown) {
 async function storePhoto(bytes: Buffer, contentType: "image/jpeg" | "image/png", memberId: string) {
   const ext = contentType === "image/png" ? "png" : "jpg";
   const fileName = `${memberId.replace(/[^a-zA-Z0-9_-]/g, "")}-${Date.now()}-${randomBytes(4).toString("hex")}.${ext}`;
-  if ((process.env.UPLOAD_PROVIDER ?? "local") === "supabase") {
+  if (useSupabaseStorage()) {
     const url = process.env.SUPABASE_URL ?? "";
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
-    const bucket = process.env.SUPABASE_PRIVATE_BUCKET ?? "";
+    const bucket = privateBucket();
     if (!url || !serviceKey || !bucket) {
       throw new ApiDomainError("UPLOAD_NOT_CONFIGURED", "Private uploads are not configured.", 500);
     }
@@ -198,7 +222,8 @@ export async function updateMemberPhoto(
   }
   if (bytes.byteLength > MAX_PHOTO_BYTES) throw new ApiDomainError("FILE_TOO_LARGE", "Photo must be 2 MB or smaller");
   if (!bytes.byteLength) throw new ApiDomainError("INVALID_FILE", "Choose a photo to upload");
-  const url = await storePhoto(bytes, contentType, target.id);
+  const verifiedType = validateImageBytes(bytes);
+  const url = await storePhoto(bytes, verifiedType, target.id);
   await prisma.$transaction(async (tx) => {
     await tx.groupMember.update({ where: { id: memberId }, data: { photoUrl: url } });
     await tx.auditLog.create({

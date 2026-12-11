@@ -20,7 +20,7 @@ export default async function GuideGroupSponsoredPage({
   params: { groupId: string };
   searchParams?: { print?: string };
 }) {
-  const user = await requireRole("GUIDE");
+  const user = await requireRole(["GUIDE", "HOD"]);
   const sheet = await getSponsoredSheet(params.groupId).catch(() => null);
   if (!sheet) notFound();
   if (sheet.group.guideId !== user.id) redirect("/guide/sponsored");
@@ -30,7 +30,12 @@ export default async function GuideGroupSponsoredPage({
   if (!sheet.group.isSponsored) {
     return (
       <div className="min-h-screen bg-neutral-100">
-        <AppHeader name={user.name} role="Guide / Reviewer" homeHref="/guide" />
+        <AppHeader
+          name={user.name}
+          role={user.role === "HOD" ? "HOD · Guide / Reviewer" : "Guide / Reviewer"}
+          homeHref="/guide"
+          switchLink={user.role === "HOD" ? { href: "/hod", label: "HOD dashboard" } : undefined}
+        />
         <main className="mx-auto max-w-3xl px-4 py-8">
           <Card>
             <CardHeader>

@@ -2,6 +2,8 @@ import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/permissions";
 import { homeForRole } from "@/lib/roles";
 
+export const dynamic = "force-dynamic";
+
 /**
  * Landing page: signed-in users go straight to their dashboard, everyone
  * else to the login page. There is no public homepage.

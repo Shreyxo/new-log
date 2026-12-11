@@ -1,12 +1,15 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { getCurrentUser } from "@/lib/permissions";
 import { AppError } from "@/lib/errors";
 import {
   confirmEntry,
+  updateEntryDate,
   verifyEntry,
   type ActivityChartActor,
   type ConfirmResult,
+  type UpdateDateResult,
   type VerifyResult,
 } from "@/lib/services/activity-chart";
 
@@ -30,9 +33,25 @@ function toError(error: unknown): string {
   return "Something went wrong. Please try again.";
 }
 
+export async function updateEntryDateAction(input: unknown): Promise<ActivityChartResult<UpdateDateResult>> {
+  try {
+    const data = await updateEntryDate(await chartActor(), input);
+    revalidatePath("/student/activity", "layout");
+    revalidatePath("/guide/activity", "layout");
+    revalidatePath("/hod/activity", "layout");
+    return { success: true, data };
+  } catch (error) {
+    return { success: false, error: toError(error) };
+  }
+}
+
 export async function confirmEntryAction(input: unknown): Promise<ActivityChartResult<ConfirmResult>> {
   try {
-    return { success: true, data: await confirmEntry(await chartActor(), input) };
+    const data = await confirmEntry(await chartActor(), input);
+    revalidatePath("/student/activity", "layout");
+    revalidatePath("/guide/activity", "layout");
+    revalidatePath("/hod/activity", "layout");
+    return { success: true, data };
   } catch (error) {
     return { success: false, error: toError(error) };
   }
@@ -40,7 +59,11 @@ export async function confirmEntryAction(input: unknown): Promise<ActivityChartR
 
 export async function verifyEntryAction(input: unknown): Promise<ActivityChartResult<VerifyResult>> {
   try {
-    return { success: true, data: await verifyEntry(await chartActor(), input) };
+    const data = await verifyEntry(await chartActor(), input);
+    revalidatePath("/student/activity", "layout");
+    revalidatePath("/guide/activity", "layout");
+    revalidatePath("/hod/activity", "layout");
+    return { success: true, data };
   } catch (error) {
     return { success: false, error: toError(error) };
   }

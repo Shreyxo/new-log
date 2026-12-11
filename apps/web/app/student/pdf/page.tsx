@@ -8,13 +8,15 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { PdfDownloadButton } from "@/components/student/pdf-download-button";
+import { ArchivedPdfDownloadButton } from "@/components/student/archived-pdf-download-button";
 
 export const metadata = { title: "Final PDF — Digital BE Log Book" };
 
 /**
  * Student PDF status gate (F16). Shows completion, permission and past
- * generations; the download button hits the gated API route, which re-checks
- * everything and returns 403 with the missing list otherwise.
+ * generations; uses client-side @react-pdf/renderer for robust A4 PDF generation
+ * with instant download and archiving to Supabase Storage.
  */
 export default async function StudentPdfPage() {
   const user = await requireRole("STUDENT");
@@ -35,8 +37,7 @@ export default async function StudentPdfPage() {
         <CardHeader>
           <CardTitle>Final PDF</CardTitle>
           <CardDescription>
-            Generates the whole logbook (cover to notes) as an A4 PDF from the same
-            sheets you see on screen.
+            Generates the whole logbook (cover to notes) as an A4 PDF document.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
@@ -65,19 +66,19 @@ export default async function StudentPdfPage() {
               </AlertDescription>
             </Alert>
           ) : null}
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-3 pt-2">
             <Button asChild variant="outline" size="sm">
-              <Link href={`/print/${membership.groupId}`} target="_blank" rel="noreferrer">
+              <a href={`/print/${membership.groupId}`} target="_blank" rel="noreferrer">
                 Preview print version
-              </Link>
+              </a>
             </Button>
-            {open ? (
-              <Button asChild size="sm">
-                <Link href={`/api/groups/${membership.groupId}/pdf`}>
-                  Generate &amp; download PDF
-                </Link>
-              </Button>
-            ) : null}
+            <PdfDownloadButton
+              groupId={membership.groupId}
+              groupNo={group.groupNo}
+              hasExistingExport={exports.length > 0}
+              latestExportId={exports[0]?.id}
+              allowedToGenerate={open}
+            />
           </div>
         </CardContent>
       </Card>
@@ -99,11 +100,10 @@ export default async function StudentPdfPage() {
                     minute: "2-digit",
                   })}
                 </span>
-                <Button asChild size="sm" variant="outline">
-                  <Link href={`/api/pdf/${file.id}`}>
-                    Download
-                  </Link>
-                </Button>
+                <ArchivedPdfDownloadButton
+                  exportId={file.id}
+                  fileName={`${(group.groupNo || group.id).replace(/[^a-zA-Z0-9_-]/g, "")}-logbook.pdf`}
+                />
               </div>
             ))}
           </CardContent>

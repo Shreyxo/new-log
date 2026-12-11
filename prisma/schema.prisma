@@ -28,7 +28,10 @@ model User {
   // STUDENT | GUIDE | HOD
   role            String
   passwordHash    String
+  firebaseUid     String?   @unique
+  emailVerified   DateTime?
   emailVerifiedAt DateTime?
+  tokenVersion    Int       @default(0)
   // 1 = active, 0 = deactivated (SQLite has no Boolean defaults on some versions)
   active          Boolean   @default(true)
   // SELF_SIGNUP | HOD_CREATED
@@ -59,24 +62,28 @@ model EmailVerificationToken {
   id        String    @id @default(cuid())
   userId    String
   tokenHash String
+  attempts  Int       @default(0)
   expiresAt DateTime
   usedAt    DateTime?
   createdAt DateTime  @default(now())
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([userId, createdAt])
 }
 
 model PasswordResetToken {
   id        String    @id @default(cuid())
   userId    String
   tokenHash String
+  attempts  Int       @default(0)
   expiresAt DateTime
   usedAt    DateTime?
   createdAt DateTime  @default(now())
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([userId, createdAt])
 }
 
 // ---------------------------------------------------------------- groups

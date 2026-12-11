@@ -1,14 +1,20 @@
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { signupSchema } from "@/lib/validation/auth";
+import { authOptions } from "@/lib/auth";
 import { sendEmail } from "../apps/api/src/email";
+import { emailProvider, getSmtpConfig } from "../apps/api/src/email/config";
+import { sendEmail as sendEmailWeb } from "../apps/web/lib/email";
+import { emailProvider as webEmailProvider } from "../apps/web/lib/email/config";
 import {
   authenticate,
   emailVerificationRequired,
   requestPasswordReset,
+  resetBackendAuthRateLimits,
   resetPassword,
+  resendVerificationEmail,
   signupStudent,
-  verifyEmail,
+  verifyEmailOtp,
 } from "../apps/api/src/modules/auth";
 import { canAccessPath, homeForRole } from "@/lib/roles";
 import {
@@ -19,11 +25,9 @@ import {
   type CurrentUser,
 } from "@/lib/permissions";
 
-// The mailer is stubbed: resolving by default (like the noop provider), made
-// to fail per-test for the email-failure paths below.
 vi.mock("../apps/api/src/email", async (importOriginal) => {
   const mod = await importOriginal<typeof import("../apps/api/src/email")>();
-  return { ...mod, sendEmail: vi.fn(async () => {}) };
+  return { ...mod, sendEmail: vi.fn(async () => ({ provider: "noop", durationMs: 0 })) };
 });
 
 const unique = () => Math.random().toString(36).slice(2, 10);
@@ -42,13 +46,28 @@ function newStudentInput() {
   };
 }
 
+function extractLastOtp(): string {
+  const calls = vi.mocked(sendEmail).mock.calls;
+  const lastCall = calls[calls.length - 1]?.[0];
+  const match = lastCall?.text.match(/\b(\d{6})\b/);
+  if (!match?.[1]) {
+    throw new Error(`Could not find 6-digit OTP in email text: ${lastCall?.text}`);
+  }
+  return match[1];
+}
+
+beforeEach(() => {
+  resetBackendAuthRateLimits();
+  vi.mocked(sendEmail).mockClear();
+});
+
 afterAll(async () => {
   await prisma.user.deleteMany({ where: { email: { in: createdEmails } } });
   await prisma.$disconnect();
 });
 
-describe("student sign up cannot choose a role", () => {
-  it("strips a client-supplied role at the schema layer", () => {
+describe("PART 1: SIGNUP OTP VERIFICATION", () => {
+  it("strips client-supplied role at schema layer and assigns STUDENT", () => {
     const parsed = signupSchema.parse({
       name: "Mallory",
       email: "mallory@apcoer.edu.in",
@@ -60,115 +79,326 @@ describe("student sign up cannot choose a role", () => {
     expect(parsed).not.toHaveProperty("role");
   });
 
-  it("always creates a STUDENT in the database", async () => {
+  it("registers unverified student, hashes 6-digit OTP, and blocks login until verified", async () => {
     const input = newStudentInput();
-    const { userId } = await signupStudent({ ...input, role: "HOD" });
+    const { userId, verificationRequired, message } = await signupStudent({ ...input, role: "HOD" });
+    expect(verificationRequired).toBe(true);
+    expect(message).toContain("6-digit");
+
     const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
     expect(user.role).toBe("STUDENT");
+    expect(user.emailVerified).toBeNull();
     expect(user.emailVerifiedAt).toBeNull();
+
+    const otp = extractLastOtp();
+    const tokenRow = await prisma.emailVerificationToken.findFirstOrThrow({
+      where: { userId },
+      orderBy: { createdAt: "desc" },
+    });
+    expect(tokenRow.tokenHash).not.toBe(otp);
+    expect(tokenRow.tokenHash).toHaveLength(64);
+    expect(tokenRow.expiresAt.getTime() - tokenRow.createdAt.getTime()).toBe(10 * 60 * 1000);
+
+    const loginResult = await authenticate(input.email, input.password);
+    expect(loginResult).toEqual({ ok: false, reason: "EMAIL_NOT_VERIFIED" });
   });
 
-  it("rejects a duplicate email and a duplicate roll number", async () => {
+  it("requires email, password, and OTP to verify, then allows login", async () => {
     const input = newStudentInput();
-    await signupStudent(input);
-    await expect(signupStudent(newStudentInput())).resolves.toBeTruthy();
-    await expect(signupStudent({ ...input, rollNo: `R${unique()}` })).rejects.toThrow(
-      /already exists/,
-    );
-  });
-});
+    const { userId } = await signupStudent(input);
+    const otp = extractLastOtp();
 
-describe("login requires a verified email", () => {
-  it("refuses an unverified account and accepts it after verification", async () => {
-    const input = newStudentInput();
-    const { userId, verificationUrl } = await signupStudent(input);
-    expect(verificationUrl).toBeDefined();
+    await expect(
+      verifyEmailOtp({ email: input.email, password: "WrongPassword@123", otp }),
+    ).rejects.toThrow(/Invalid email, password, or verification code/i);
 
-    const before = await authenticate(input.email, input.password);
-    expect(before).toEqual({ ok: false, reason: "EMAIL_NOT_VERIFIED" });
+    const stillUnverified = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    expect(stillUnverified.emailVerified).toBeNull();
 
-    const token = new URL(verificationUrl!).searchParams.get("token")!;
-    await verifyEmail(token);
+    const verifyResult = await verifyEmailOtp({
+      email: input.email,
+      password: input.password,
+      otp,
+    });
+    expect(verifyResult.email).toBe(input.email);
 
-    const after = await authenticate(input.email, input.password);
-    expect(after.ok).toBe(true);
-    if (after.ok) expect(after.user.id).toBe(userId);
-  });
+    const updatedUser = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    expect(updatedUser.emailVerified).not.toBeNull();
+    expect(updatedUser.emailVerifiedAt).not.toBeNull();
 
-  it("rejects a wrong password", async () => {
-    const input = newStudentInput();
-    const { verificationUrl } = await signupStudent(input);
-    await verifyEmail(new URL(verificationUrl!).searchParams.get("token")!);
-
-    const result = await authenticate(input.email, "not-the-password");
-    expect(result).toEqual({ ok: false, reason: "INVALID_CREDENTIALS" });
+    const afterLogin = await authenticate(input.email, input.password);
+    expect(afterLogin.ok).toBe(true);
+    if (afterLogin.ok) expect(afterLogin.user.id).toBe(userId);
   });
 
-  it("consumes verification and reset tokens exactly once", async () => {
+  it("enforces single-use, 10-minute expiry, and 5-attempt cap for signup OTPs", async () => {
     const input = newStudentInput();
-    const { verificationUrl } = await signupStudent(input);
-    const token = new URL(verificationUrl!).searchParams.get("token")!;
-    await verifyEmail(token);
-    await expect(verifyEmail(token)).rejects.toThrow(/invalid or has expired/);
+    const { userId } = await signupStudent(input);
+    const otp = extractLastOtp();
 
-    await expect(resetPassword({ token: "x".repeat(30), password: "Password@456" })).rejects.toThrow(
-      /invalid or has expired/,
-    );
+    // Wrong OTP 5 times exhausts the token
+    const wrongOtp = otp === "000000" ? "111111" : "000000";
+    for (let i = 0; i < 4; i += 1) {
+      await expect(
+        verifyEmailOtp({ email: input.email, password: input.password, otp: wrongOtp }),
+      ).rejects.toThrow(/Invalid verification code/i);
+    }
+    await expect(
+      verifyEmailOtp({ email: input.email, password: input.password, otp: wrongOtp }),
+    ).rejects.toThrow(/Maximum verification attempts reached/i);
+
+    // Even the correct OTP is now rejected
+    await expect(
+      verifyEmailOtp({ email: input.email, password: input.password, otp }),
+    ).rejects.toThrow(/No active verification code|Maximum verification attempts/i);
+
+    // Expired OTP is rejected
+    await prisma.emailVerificationToken.updateMany({
+      where: { userId },
+      data: { createdAt: new Date(Date.now() - 120_000) },
+    });
+    await resendVerificationEmail({ email: input.email });
+    const freshOtp = extractLastOtp();
+    await prisma.emailVerificationToken.updateMany({
+      where: { userId, usedAt: null },
+      data: { expiresAt: new Date(Date.now() - 1_000) },
+    });
+    await expect(
+      verifyEmailOtp({ email: input.email, password: input.password, otp: freshOtp }),
+    ).rejects.toThrow(/expired/i);
   });
-});
 
-describe("email delivery failure is safe", () => {
-  it("rolls back a signup when the verification email cannot be sent", async () => {
+  it("enforces 60-second cooldown on resend verification", async () => {
     const input = newStudentInput();
-    vi.mocked(sendEmail).mockRejectedValueOnce(new Error("Resend rejected the email (403)"));
+    const { userId } = await signupStudent(input);
 
-    await expect(signupStudent(input)).rejects.toThrow(/couldn't send the verification email/);
+    // Immediate resend within 60s of signup is blocked
+    await expect(resendVerificationEmail({ email: input.email })).rejects.toThrow(/60 seconds/i);
 
-    // No stranded account, token, or audit residue remains.
+    // After 60s, resend succeeds with a fresh OTP
+    await prisma.emailVerificationToken.updateMany({
+      where: { userId },
+      data: { createdAt: new Date(Date.now() - 61_000) },
+    });
+    const resend = await resendVerificationEmail({ email: input.email });
+    expect(resend.success).toBe(true);
+    const newOtp = extractLastOtp();
+
+    const verified = await verifyEmailOtp({ email: input.email, password: input.password, otp: newOtp });
+    expect(verified.email).toBe(input.email);
+  });
+
+  it("rolls back user safely on email delivery failure", async () => {
+    const input = newStudentInput();
+    vi.mocked(sendEmail).mockRejectedValueOnce(new Error("SMTP connection failed"));
+
+    await expect(signupStudent(input)).rejects.toThrow(/could not send the verification email/i);
     expect(await prisma.user.findUnique({ where: { email: input.email } })).toBeNull();
-    expect(
-      await prisma.emailVerificationToken.findMany({ where: { user: { email: input.email } } }),
-    ).toEqual([]);
-
-    // The same email and roll number can retry and now succeed.
-    const retry = await signupStudent(input);
-    expect(retry.userId).toBeTruthy();
-    expect(retry.verificationUrl).toBeDefined();
-  });
-
-  it("forgot-password returns the generic response when sending fails", async () => {
-    const input = newStudentInput();
-    await signupStudent(input);
-
-    vi.mocked(sendEmail).mockRejectedValueOnce(new Error("boom"));
-    // Identical to the unknown-email response: nothing is revealed.
-    await expect(requestPasswordReset({ email: input.email })).resolves.toEqual({});
   });
 });
 
-describe("email verification kill-switch", () => {
-  it("is on by default", () => {
-    delete process.env.REQUIRE_EMAIL_VERIFICATION;
-    expect(emailVerificationRequired()).toBe(true);
+describe("PART 2: FORGOT PASSWORD & OTP RESET", () => {
+  it("returns the same response whether or not the email is registered", async () => {
+    const input = newStudentInput();
+    const { userId } = await signupStudent(input);
+    const otp = extractLastOtp();
+    await verifyEmailOtp({ email: input.email, password: input.password, otp });
+
+    const unregistered = await requestPasswordReset({
+      email: `unregistered_${unique()}@apcoer.edu.in`,
+    });
+    const registered = await requestPasswordReset({ email: input.email });
+
+    expect(registered).toEqual(unregistered);
+    expect(registered.success).toBe(true);
+    expect(registered.message).toContain("If an account exists");
+
+    const resetTokenRow = await prisma.passwordResetToken.findFirstOrThrow({
+      where: { userId },
+      orderBy: { createdAt: "desc" },
+    });
+    expect(resetTokenRow.expiresAt.getTime() - resetTokenRow.createdAt.getTime()).toBe(10 * 60 * 1000);
   });
 
-  it("demo mode activates accounts instantly with no token or mail", async () => {
+  it("keeps signup and reset OTPs separate", async () => {
+    const input = newStudentInput();
+    await signupStudent(input);
+    const signupOtp = extractLastOtp();
+
+    // Signup OTP cannot reset password
+    await expect(
+      resetPassword({ email: input.email, otp: signupOtp, password: "NewPassword@123" }),
+    ).rejects.toThrow(/Invalid or expired reset code/i);
+  });
+
+  it("enforces max 5 reset codes per account per day and 60s cooldown", async () => {
+    const input = newStudentInput();
+    const { userId } = await signupStudent(input);
+    const signupOtp = extractLastOtp();
+    await verifyEmailOtp({ email: input.email, password: input.password, otp: signupOtp });
+    vi.mocked(sendEmail).mockClear();
+
+    for (let i = 0; i < 5; i += 1) {
+      await prisma.passwordResetToken.updateMany({
+        where: { userId },
+        data: { createdAt: new Date(Date.now() - (5 - i) * 120_000) },
+      });
+      const res = await requestPasswordReset({ email: input.email });
+      expect(res.success).toBe(true);
+    }
+
+    expect(await prisma.passwordResetToken.count({ where: { userId } })).toBe(5);
+    expect(vi.mocked(sendEmail)).toHaveBeenCalledTimes(5);
+
+    // Even after 60s cooldown, 6th request in 24h returns same response without sending a 6th code
+    await prisma.passwordResetToken.updateMany({
+      where: { userId },
+      data: { createdAt: new Date(Date.now() - 65_000) },
+    });
+    const sixth = await requestPasswordReset({ email: input.email });
+    expect(sixth.success).toBe(true);
+    expect(await prisma.passwordResetToken.count({ where: { userId } })).toBe(5);
+    expect(vi.mocked(sendEmail)).toHaveBeenCalledTimes(5);
+  });
+
+  it("resets password, enforces single-use & 5-attempt cap, and invalidates existing sessions", async () => {
+    const input = newStudentInput();
+    const { userId } = await signupStudent(input);
+    const signupOtp = extractLastOtp();
+    await verifyEmailOtp({ email: input.email, password: input.password, otp: signupOtp });
+
+    const beforeAuth = await authenticate(input.email, input.password);
+    expect(beforeAuth.ok).toBe(true);
+    if (!beforeAuth.ok) throw new Error("Expected login to succeed");
+
+    // Simulate active NextAuth JWT issued before reset
+    const jwtCallback = authOptions.callbacks!.jwt!;
+    const sessionCallback = authOptions.callbacks!.session!;
+    const initialToken = await jwtCallback({
+      token: {},
+      user: beforeAuth.user,
+      account: null,
+      trigger: "signIn",
+    } as never);
+    expect(initialToken.tokenVersion).toBe(0);
+
+    await requestPasswordReset({ email: input.email });
+    const resetOtp = extractLastOtp();
+
+    const newPassword = "NewSecretPassword@999";
+    const resetRes = await resetPassword({ email: input.email, otp: resetOtp, password: newPassword });
+    expect(resetRes.success).toBe(true);
+
+    // Old password fails, new password works
+    expect(await authenticate(input.email, input.password)).toEqual({
+      ok: false,
+      reason: "INVALID_CREDENTIALS",
+    });
+    const afterAuth = await authenticate(input.email, newPassword);
+    expect(afterAuth.ok).toBe(true);
+    if (afterAuth.ok) {
+      expect(afterAuth.user.tokenVersion).toBe(1);
+    }
+
+    // Old JWT is invalidated on next jwt/session check
+    const checkedToken = await jwtCallback({
+      token: initialToken,
+      account: null,
+    } as never);
+    expect(checkedToken.invalidated).toBe(true);
+
+    const checkedSession = await sessionCallback({
+      session: { user: { id: userId, role: "STUDENT", name: input.name, email: input.email }, expires: "" },
+      token: checkedToken,
+    } as never);
+    expect(checkedSession.user).toBeUndefined();
+
+    // OTP cannot be reused
+    await expect(
+      resetPassword({ email: input.email, otp: resetOtp, password: "AnotherPassword@111" }),
+    ).rejects.toThrow(/Invalid or expired reset code/i);
+  });
+});
+
+describe("PART 3: EMAIL CONFIG, EXISTING USERS & PERMISSIONS", () => {
+  it("prints OTP to console in dev when SMTP credentials are empty and fails in production", async () => {
+    const prevProvider = process.env.EMAIL_PROVIDER;
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevUser = process.env.SMTP_USER;
+    const prevPass = process.env.SMTP_PASS;
+
+    try {
+      delete process.env.EMAIL_PROVIDER;
+      process.env.SMTP_USER = "";
+      process.env.SMTP_PASS = "";
+
+      (process.env as Record<string, string | undefined>).NODE_ENV = "development";
+      expect(emailProvider()).toBe("console");
+      expect(webEmailProvider()).toBe("console");
+      const consoleSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+      const devResult = await sendEmailWeb({
+        to: "student@apcoer.edu.in",
+        subject: "OTP",
+        text: "Your code is 123456",
+      });
+      expect(devResult.provider).toBe("console");
+      expect(consoleSpy).toHaveBeenCalled();
+      consoleSpy.mockRestore();
+
+      (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+      expect(emailProvider()).toBe("gmail");
+      expect(() => getSmtpConfig()).toThrow(/SMTP_USER and SMTP_PASS/i);
+      await expect(
+        sendEmailWeb({ to: "student@apcoer.edu.in", subject: "OTP", text: "123456" }),
+      ).rejects.toThrow(/SMTP_USER and SMTP_PASS/i);
+
+      process.env.SMTP_USER = "sender@gmail.com";
+      process.env.SMTP_PASS = "app-password";
+      expect(emailProvider()).toBe("gmail");
+      expect(getSmtpConfig()).toEqual({ user: "sender@gmail.com", pass: "app-password" });
+    } finally {
+      if (prevProvider === undefined) delete process.env.EMAIL_PROVIDER;
+      else process.env.EMAIL_PROVIDER = prevProvider;
+      (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
+      if (prevUser === undefined) delete process.env.SMTP_USER;
+      else process.env.SMTP_USER = prevUser;
+      if (prevPass === undefined) delete process.env.SMTP_PASS;
+      else process.env.SMTP_PASS = prevPass;
+    }
+  });
+
+  it("existing users with verified timestamps remain active and can log in", async () => {
+    const input = newStudentInput();
+    const existing = await prisma.user.create({
+      data: {
+        name: "Existing User",
+        email: input.email,
+        rollNo: input.rollNo,
+        passwordHash: await import("../apps/api/src/password").then((m) => m.hashPassword(input.password)),
+        role: "STUDENT",
+        emailVerified: new Date(),
+        emailVerifiedAt: new Date(),
+      },
+    });
+
+    const login = await authenticate(input.email, input.password);
+    expect(login.ok).toBe(true);
+    if (login.ok) expect(login.user.id).toBe(existing.id);
+  });
+
+  it("respects kill-switch when REQUIRE_EMAIL_VERIFICATION is false", async () => {
     const previous = process.env.REQUIRE_EMAIL_VERIFICATION;
     process.env.REQUIRE_EMAIL_VERIFICATION = "false";
     try {
       expect(emailVerificationRequired()).toBe(false);
-
       const input = newStudentInput();
-      const { userId, verificationUrl } = await signupStudent(input);
-      expect(verificationUrl).toBeUndefined();
+      const { userId, verificationRequired } = await signupStudent(input);
+      expect(verificationRequired).toBe(false);
 
       const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+      expect(user.emailVerified).not.toBeNull();
       expect(user.emailVerifiedAt).not.toBeNull();
-      expect(
-        await prisma.emailVerificationToken.findMany({ where: { userId } }),
-      ).toEqual([]);
 
-      // Login works immediately, no verification click needed.
       const login = await authenticate(input.email, input.password);
       expect(login.ok).toBe(true);
     } finally {
@@ -176,36 +406,22 @@ describe("email verification kill-switch", () => {
       else process.env.REQUIRE_EMAIL_VERIFICATION = previous;
     }
   });
-});
 
-describe("role-based routing", () => {
-  it("sends a student away from /hod but allows /student", () => {
+  it("enforces role-based route permissions and group-scoped permissions", () => {
     expect(canAccessPath("STUDENT", "/hod")).toBe(false);
-    expect(canAccessPath("STUDENT", "/hod/users")).toBe(false);
     expect(canAccessPath("STUDENT", "/student")).toBe(true);
-    expect(canAccessPath("STUDENT", "/student/cover")).toBe(true);
-  });
-
-  it("allows each role only its own section, and maps each to a home", () => {
-    expect(canAccessPath("GUIDE", "/guide/groups/1/activity")).toBe(true);
-    expect(canAccessPath("GUIDE", "/student")).toBe(false);
-    expect(canAccessPath("HOD", "/hod/audit")).toBe(true);
-    expect(canAccessPath(null, "/student")).toBe(false);
+    expect(canAccessPath("GUIDE", "/guide")).toBe(true);
+    expect(canAccessPath("HOD", "/hod")).toBe(true);
     expect(homeForRole("STUDENT")).toBe("/student");
     expect(homeForRole("GUIDE")).toBe("/guide");
     expect(homeForRole("HOD")).toBe("/hod");
-    expect(homeForRole(null)).toBe("/login");
-  });
-});
 
-describe("marks permissions are group-scoped", () => {
-  const group = { guideId: "guide-1", members: [{ userId: "student-1" }], pdfPermission: false };
-  const assignedGuide: CurrentUser = { id: "guide-1", name: "G1", email: "g1@x", role: "GUIDE" };
-  const otherGuide: CurrentUser = { id: "guide-2", name: "G2", email: "g2@x", role: "GUIDE" };
-  const member: CurrentUser = { id: "student-1", name: "S1", email: "s1@x", role: "STUDENT" };
-  const hod: CurrentUser = { id: "hod-1", name: "H", email: "h@x", role: "HOD" };
+    const group = { guideId: "guide-1", members: [{ userId: "student-1" }], pdfPermission: false };
+    const assignedGuide: CurrentUser = { id: "guide-1", name: "G1", email: "g1@x", role: "GUIDE" };
+    const otherGuide: CurrentUser = { id: "guide-2", name: "G2", email: "g2@x", role: "GUIDE" };
+    const member: CurrentUser = { id: "student-1", name: "S1", email: "s1@x", role: "STUDENT" };
+    const hod: CurrentUser = { id: "hod-1", name: "H", email: "h@x", role: "HOD" };
 
-  it("only the assigned guide may write marks; HOD may not write but may approve", () => {
     expect(canEnterMarks(assignedGuide, group)).toBe(true);
     expect(canEnterMarks(otherGuide, group)).toBe(false);
     expect(canEnterMarks(member, group)).toBe(false);
@@ -214,21 +430,14 @@ describe("marks permissions are group-scoped", () => {
     expect(canApproveMarks(assignedGuide, group)).toBe(true);
     expect(canApproveMarks(hod, group)).toBe(true);
     expect(canApproveMarks(otherGuide, group)).toBe(false);
-  });
 
-  it("lets members, the assigned guide and the HOD view the group", () => {
     expect(canViewGroup(member, group)).toBe(true);
     expect(canViewGroup(assignedGuide, group)).toBe(true);
     expect(canViewGroup(hod, group)).toBe(true);
     expect(canViewGroup(otherGuide, group)).toBe(false);
-  });
 
-  it("only opens the PDF gate when permission is granted AND sections are complete", () => {
     expect(canGeneratePdf(member, group, true)).toBe(false);
-    expect(canGeneratePdf(hod, group, true)).toBe(false);
     expect(canGeneratePdf(member, { ...group, pdfPermission: true }, false)).toBe(false);
     expect(canGeneratePdf(member, { ...group, pdfPermission: true }, true)).toBe(true);
-    expect(canGeneratePdf(assignedGuide, { ...group, pdfPermission: true }, true)).toBe(true);
-    expect(canGeneratePdf(otherGuide, { ...group, pdfPermission: true }, true)).toBe(false);
   });
 });

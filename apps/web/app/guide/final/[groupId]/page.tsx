@@ -24,7 +24,7 @@ export default async function GuideGroupFinalPage({
   params: { groupId: string };
   searchParams?: { print?: string };
 }) {
-  const user = await requireRole("GUIDE");
+  const user = await requireRole(["GUIDE", "HOD"]);
   const sheet = await getFinalSheet(params.groupId).catch(() => null);
   if (!sheet) notFound();
   if (sheet.group.guideId !== user.id) redirect("/guide/final");

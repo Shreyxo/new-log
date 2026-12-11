@@ -24,7 +24,7 @@ export default async function GuideGroupExaminerTermPage({
   params: { groupId: string; term: string };
   searchParams?: { print?: string };
 }) {
-  const user = await requireRole("GUIDE");
+  const user = await requireRole(["GUIDE", "HOD"]);
   const parsed = examinerTermSchema.safeParse(params.term);
   if (!parsed.success) notFound();
 

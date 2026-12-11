@@ -15,12 +15,33 @@ const nextConfig = {
       bodySizeLimit: "12mb",
     },
     // Next.js 14 uses this experimental option for Node runtime packages.
-    serverComponentsExternalPackages: ["@sparticuz/chromium", "puppeteer-core"],
+    serverComponentsExternalPackages: ["@sparticuz/chromium", "puppeteer-core", "firebase-admin"],
     // The compressed browser binaries are loaded dynamically by Sparticuz and
     // are not discovered by Next's file tracer without this explicit include.
     outputFileTracingIncludes: {
       "/api/groups/\\[groupId\\]/pdf": ["../../node_modules/@sparticuz/chromium/bin/**/*"],
     },
+  },
+  webpack(config) {
+    config.resolve.alias.canvas = false;
+    return config;
+  },
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "X-Frame-Options", value: "SAMEORIGIN" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+          {
+            key: "Strict-Transport-Security",
+            value: "max-age=31536000; includeSubDomains; preload",
+          },
+        ],
+      },
+    ];
   },
 };
 

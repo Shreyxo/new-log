@@ -6,13 +6,14 @@ import { z } from "zod";
 import { prisma } from "../db.js";
 import { fromJson, toJson } from "../json.js";
 import { ApiDomainError } from "../errors.js";
+import { validateImageBytes } from "../file-validation.js";
 import {
   SPONSOR_PARAMETERS,
   SPONSOR_RATINGS,
   SPONSORED_SEMESTERS,
   type SponsoredSemester,
 } from "../constants.js";
-import { notifyIfReadyForPdf } from "./notifications.js";
+import { triggerNotifyIfReadyForPdf } from "./notifications.js";
 
 /**
  * Sponsored project sheets (F14, SPEC.md B13).
@@ -113,13 +114,11 @@ async function saveUploadBuffer(
   contentType: string,
   bytes: Buffer,
 ): Promise<string> {
-  if (!ALLOWED_PHOTO_TYPES.includes(contentType as (typeof ALLOWED_PHOTO_TYPES)[number])) {
-    throw new ApiDomainError("INVALID_FILE", "The seal scan must be a JPG or PNG image", 400);
-  }
+  const verifiedType = validateImageBytes(bytes);
   if (bytes.byteLength > MAX_PHOTO_BYTES) {
     throw new ApiDomainError("FILE_TOO_BIG", "The seal scan must be at most 2 MB", 400);
   }
-  const ext = contentType === "image/png" ? "png" : "jpg";
+  const ext = verifiedType === "image/png" ? "png" : "jpg";
   const safeBase = baseName.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 60) || "file";
   const fileName = `${safeBase}-${Date.now()}-${randomBytes(4).toString("hex")}.${ext}`;
 
@@ -136,7 +135,7 @@ async function saveUploadBuffer(
       headers: {
         authorization: `Bearer ${serviceKey}`,
         apikey: serviceKey,
-        "content-type": contentType,
+        "content-type": verifiedType,
         "x-upsert": "false",
       },
       body: new Uint8Array(bytes),
@@ -440,7 +439,7 @@ export async function signMeetingStudent(actor: SponsoredActor, input: unknown) 
 }
 
 export async function signMeetingGuide(actor: SponsoredActor, input: unknown) {
-  if (actor.role !== "GUIDE") {
+  if (actor.role !== "GUIDE" && actor.role !== "HOD") {
     throw new ApiDomainError("FORBIDDEN", "Only the project guide can countersign the meeting log", 403);
   }
   const parsed = meetingIdSchema.safeParse(input);
@@ -452,7 +451,7 @@ export async function signMeetingGuide(actor: SponsoredActor, input: unknown) {
   });
   if (!meeting) throw new ApiDomainError("NOT_FOUND", "That meeting row does not exist", 404);
   if (meeting.group.guideId !== actor.id) {
-    throw new ApiDomainError("FORBIDDEN", "Only the guide assigned to this group can countersign", 403);
+    throw new ApiDomainError("FORBIDDEN", "Only the project guide assigned to this group can countersign", 403);
   }
   assertSponsored(meeting.group);
   assertUnlocked(meeting.group);
@@ -521,7 +520,7 @@ export async function saveSponsorFeedback(actor: SponsoredActor, input: unknown)
     );
     return row;
   });
-  await notifyIfReadyForPdf(membership.groupId);
+  triggerNotifyIfReadyForPdf(membership.groupId);
   return { signedAt: saved.signedAt?.toISOString() ?? null };
 }
 

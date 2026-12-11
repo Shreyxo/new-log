@@ -18,12 +18,17 @@ export const metadata = { title: "Final Evaluation — Digital BE Log Book" };
 
 /** Guide index of assigned groups with their final tables (F13). */
 export default async function GuideFinalPage() {
-  const user = await requireRole("GUIDE");
+  const user = await requireRole(["GUIDE", "HOD"]);
   const groups = await listGuideFinalGroups(user.id);
 
   return (
     <div className="min-h-screen bg-neutral-100">
-      <AppHeader name={user.name} role="Guide / Reviewer" homeHref="/guide" />
+      <AppHeader
+        name={user.name}
+        role={user.role === "HOD" ? "HOD · Guide / Reviewer" : "Guide / Reviewer"}
+        homeHref="/guide"
+        switchLink={user.role === "HOD" ? { href: "/hod", label: "HOD dashboard" } : undefined}
+      />
       <main className="mx-auto max-w-4xl space-y-4 px-4 py-8">
         <Card>
           <CardHeader>
