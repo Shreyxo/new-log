@@ -74,10 +74,18 @@ export async function getGallerySummary(actor?: GalleryActor): Promise<GallerySu
     throw new ApiDomainError("FORBIDDEN", "Only HOD can view gallery summary", 403);
   }
   const [certificates, papers, missingCertificates, missingPapers] = await Promise.all([
-    prisma.competition.count({ where: { certificateUrl: { not: null } } }),
-    prisma.paperPublication.count({ where: { fileUrl: { not: null } } }),
-    prisma.competition.count({ where: { certificateUrl: null } }),
-    prisma.paperPublication.count({ where: { fileUrl: null } }),
+    prisma.competition.count({
+      where: { AND: [{ certificateUrl: { not: null } }, { certificateUrl: { not: "" } }] },
+    }),
+    prisma.paperPublication.count({
+      where: { AND: [{ fileUrl: { not: null } }, { fileUrl: { not: "" } }] },
+    }),
+    prisma.competition.count({
+      where: { OR: [{ certificateUrl: null }, { certificateUrl: "" }] },
+    }),
+    prisma.paperPublication.count({
+      where: { OR: [{ fileUrl: null }, { fileUrl: "" }] },
+    }),
   ]);
   return { certificates, papers, missingCertificates, missingPapers };
 }
@@ -149,9 +157,16 @@ async function listPapers(): Promise<GalleryItem[]> {
 }
 
 export async function getGalleryData(actor: GalleryActor | GalleryKind, maybeKind?: GalleryKind): Promise<GalleryData> {
-  const kind = typeof actor === "string" ? actor : maybeKind!;
+  const actorObj = typeof actor === "string" ? undefined : actor;
+  if (actorObj && actorObj.role !== "HOD") {
+    throw new ApiDomainError("FORBIDDEN", "Only HOD can view media gallery", 403);
+  }
+  const kind = typeof actor === "string" ? actor : maybeKind;
+  if (kind !== "CERTIFICATE" && kind !== "PAPER") {
+    throw new ApiDomainError("INVALID_INPUT", "Unknown gallery kind", 400);
+  }
   const [summary, items] = await Promise.all([
-    getGallerySummary(),
+    getGallerySummary(actorObj),
     kind === "CERTIFICATE" ? listCertificates() : listPapers(),
   ]);
   return { kind, items, summary };

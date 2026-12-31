@@ -10,10 +10,12 @@ export function AppHeader({
   name,
   role,
   homeHref,
+  switchLink,
 }: {
   name: string;
   role: string;
   homeHref: string;
+  switchLink?: { href: string; label: string };
 }) {
   const [isSigningOut, setIsSigningOut] = useState(false);
 
@@ -38,6 +40,11 @@ export function AppHeader({
           </p>
         </div>
         <div className="flex items-center gap-3">
+          {switchLink ? (
+            <Button asChild variant="outline" size="sm">
+              <Link href={switchLink.href}>{switchLink.label}</Link>
+            </Button>
+          ) : null}
           <div className="text-right text-xs">
             <div className="font-medium">{name}</div>
             <div className="text-muted-foreground">{role}</div>

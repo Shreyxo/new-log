@@ -35,31 +35,30 @@ async function groupLabel(groupId: string): Promise<string> {
 
 const pendingEmails = new Set<Promise<void>>();
 
-/** Emails every active user in turn; failures are logged. Never throws. */
-async function emailUsers(ids: string[], mail: NotifyMail): Promise<void> {
+async function dispatchNotificationEmails(ids: string[], mail: NotifyMail): Promise<void> {
   try {
     const users = await prisma.user.findMany({
       where: { id: { in: ids }, active: true },
       select: { email: true },
     });
-    for (const user of users) {
-      try {
-        await sendEmail({ to: user.email, subject: mail.subject, text: mail.text });
-      } catch (error) {
-        console.error(`notifyUsers: email to ${user.email} failed`, error);
+    const results = await Promise.allSettled(
+      users.map((user) => sendEmail({ to: user.email, subject: mail.subject, text: mail.text })),
+    );
+    results.forEach((result, index) => {
+      if (result.status === "rejected") {
+        console.error(`notifyUsers: email to ${users[index]?.email ?? "unknown"} failed`, result.reason);
       }
-    }
+    });
   } catch (error) {
     console.error("notifyUsers: email lookup failed", error);
   }
 }
 
 /**
- * In-app rows for these users plus an email each. Never throws.
- *
- * The inbox rows are written before this resolves. The emails go out after it,
- * so a slow mail server does not hold up the user's action; on Vercel they are
- * awaited because a function may be frozen once it has responded.
+ * In-app rows for these users (awaited so inbox reads immediately see them)
+ * plus non-blocking background emails so user actions never wait on SMTP/API.
+ * On Vercel the emails are awaited, because a function may be frozen once it
+ * has responded.
  */
 export async function notifyUsers(
   userIds: string[],
@@ -78,7 +77,7 @@ export async function notifyUsers(
     return;
   }
   if (!mail) return;
-  const delivery = emailUsers(ids, mail).finally(() => pendingEmails.delete(delivery));
+  const delivery = dispatchNotificationEmails(ids, mail).finally(() => pendingEmails.delete(delivery));
   pendingEmails.add(delivery);
   if (process.env.VERCEL) await delivery;
 }
@@ -126,12 +125,11 @@ export async function notifyGuide(
 // ------------------------------------------------------------------- triggers
 
 export async function onGuideAssigned(groupId: string, guideName: string): Promise<void> {
-  const label = await groupLabel(groupId);
+  const [label, guideId] = await Promise.all([groupLabel(groupId), groupGuideId(groupId)]);
   await notifyGroupMembers(groupId, "GUIDE_ASSIGNED", `${guideName} is now your project guide (${label}).`, {
     subject: `[Logbook] Guide assigned (${label})`,
     text: `${guideName} has been assigned as the project guide (and reviewer) for ${label}.`,
   });
-  const guideId = await groupGuideId(groupId);
   if (guideId) {
     await notifyUsers([guideId], "GUIDE_ASSIGNED", `You were assigned to ${label} as project guide.`, {
       subject: `[Logbook] Assigned to ${label}`,
@@ -140,17 +138,36 @@ export async function onGuideAssigned(groupId: string, guideName: string): Promi
   }
 }
 
-export async function onEntryConfirmed(groupId: string, month: string): Promise<void> {
-  const label = await groupLabel(groupId);
-  await notifyGuide(groupId, "ENTRY_CONFIRMED", `A student confirmed an activity row (${label}, ${month}).`, {
+export async function onEntryConfirmed(
+  groupId: string,
+  month: string,
+  context?: { groupNo?: string | null; guideId?: string | null },
+): Promise<void> {
+  const label = context?.groupNo !== undefined
+    ? (context.groupNo ? `Group ${context.groupNo}` : "Your group")
+    : await groupLabel(groupId);
+  const guideId = context?.guideId !== undefined ? context.guideId : await groupGuideId(groupId);
+  if (!guideId) return;
+  await notifyUsers([guideId], "ENTRY_CONFIRMED", `A student confirmed an activity row (${label}, ${month}).`, {
     subject: `[Logbook] Activity row confirmed (${label})`,
     text: `A student confirmed an activity row for ${month} in ${label}. It awaits your verification.`,
   });
 }
 
-export async function onEntryVerified(groupId: string, month: string): Promise<void> {
-  const label = await groupLabel(groupId);
-  await notifyGroupMembers(groupId, "ENTRY_VERIFIED", `The guide verified an activity row (${label}, ${month}).`, {
+export async function onEntryVerified(
+  groupId: string,
+  month: string,
+  context?: { groupNo?: string | null; memberIds?: string[] },
+): Promise<void> {
+  const [label, memberIds] = await Promise.all([
+    context?.groupNo !== undefined
+      ? Promise.resolve(context.groupNo ? `Group ${context.groupNo}` : "Your group")
+      : groupLabel(groupId),
+    context?.memberIds !== undefined
+      ? Promise.resolve(context.memberIds)
+      : groupMemberIds(groupId),
+  ]);
+  await notifyUsers(memberIds, "ENTRY_VERIFIED", `The guide verified an activity row (${label}, ${month}).`, {
     subject: `[Logbook] Activity row verified (${label})`,
     text: `The guide verified an activity row for ${month} in ${label}.`,
   });
@@ -266,6 +283,11 @@ export async function notifyIfReadyForPdf(groupId: string): Promise<void> {
   } catch (error) {
     console.error("notifyIfReadyForPdf failed", error);
   }
+}
+
+/** Non-blocking readiness check so save/verify actions return immediately. */
+export function triggerNotifyIfReadyForPdf(groupId: string): void {
+  void notifyIfReadyForPdf(groupId);
 }
 
 // ------------------------------------------------------------------- inbox

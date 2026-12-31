@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { requireRole } from "@/lib/permissions";
 import { listRecentActivity } from "@/lib/services/activity";
-import { getHodOverview } from "@/lib/completion/index";
+import { getGuideOverview, getHodOverview } from "@/lib/completion/index";
 import { getHodDashboardStats } from "@/lib/services/admin";
 import { RecentActivityCard } from "@/components/app/recent-activity";
 import { PdfToggle } from "@/components/hod/pdf-toggle";
@@ -28,10 +28,11 @@ export const metadata = { title: "HOD dashboard — Digital BE Log Book" };
 export default async function HodDashboardPage() {
   const user = await requireRole("HOD");
 
-  const [groups, statsData, recent] = await Promise.all([
+  const [groups, statsData, recent, guideOverview] = await Promise.all([
     getHodOverview(),
     getHodDashboardStats(),
     listRecentActivity({ id: user.id, role: user.role }, 8),
+    getGuideOverview(user.id).catch(() => []),
   ]);
 
   const queueTopics = groups.reduce((sum, group) => sum + group.submittedTopics, 0);
@@ -49,9 +50,17 @@ export default async function HodDashboardPage() {
   return (
     <div className="space-y-4">
       <Card>
-        <CardHeader>
-          <CardTitle>Welcome, {user.name}</CardTitle>
-          <CardDescription>Department-wide control of the logbook.</CardDescription>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle>Welcome, {user.name}</CardTitle>
+            <CardDescription>Department-wide control of the logbook.</CardDescription>
+          </div>
+          <Button asChild size="sm">
+            <Link href="/guide">
+              Open Guide Dashboard
+              {guideOverview.length > 0 ? ` (${guideOverview.length})` : ""}
+            </Link>
+          </Button>
         </CardHeader>
       </Card>
 

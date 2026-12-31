@@ -8,10 +8,10 @@ import {
   MOCK_T1_COMPONENTS,
 } from "../constants.js";
 import {
-  notifyIfReadyForPdf,
   onMarksApproved,
   onMarksUnlocked,
   onSheetsSubmitted,
+  triggerNotifyIfReadyForPdf,
 } from "./notifications.js";
 
 export type EvalActor = { id: string; role: string; name?: string };
@@ -203,13 +203,13 @@ async function loadRows(groupId: string, kind: EvalKind) {
 }
 
 async function assignedGroup(actor: EvalActor, groupId: string) {
-  if (actor.role !== "GUIDE") {
+  if (actor.role !== "GUIDE" && actor.role !== "HOD") {
     throw new ApiDomainError("FORBIDDEN", "Only the project guide can write marks", 403);
   }
   const group = await prisma.group.findUnique({ where: { id: groupId } });
   if (!group) throw new ApiDomainError("GROUP_NOT_FOUND", "Group not found", 404);
   if (group.guideId !== actor.id) {
-    throw new ApiDomainError("FORBIDDEN", "Only the guide assigned to this group can write its marks", 403);
+    throw new ApiDomainError("FORBIDDEN", "Only the project guide assigned to this group can write its marks", 403);
   }
   return group;
 }
@@ -330,7 +330,7 @@ export async function getStudentEvalGroupId(actor: EvalActor): Promise<string | 
 }
 
 export async function listGuideEvalGroups(actor: EvalActor, kind: EvalKind) {
-  if (actor.role !== "GUIDE") {
+  if (actor.role !== "GUIDE" && actor.role !== "HOD") {
     throw new ApiDomainError("FORBIDDEN", "Only guides can view assigned groups", 403);
   }
   return prisma.group.findMany({
@@ -413,7 +413,7 @@ export async function saveEvalSheets(
         tx,
       );
     }
-  });
+  }, { maxWait: 20000, timeout: 45000 });
 }
 
 export async function submitEvalSheets(
@@ -460,7 +460,7 @@ export async function submitEvalSheets(
         tx,
       );
     }
-  });
+  }, { maxWait: 20000, timeout: 45000 });
   await onSheetsSubmitted(groupId, config.label);
 }
 
@@ -483,7 +483,7 @@ export async function approveEvalSheets(
 
   const group = await prisma.group.findUnique({ where: { id: groupId } });
   if (!group) throw new ApiDomainError("GROUP_NOT_FOUND", "Group not found", 404);
-  const isAssignedGuide = actor.role === "GUIDE" && group.guideId === actor.id;
+  const isAssignedGuide = (actor.role === "GUIDE" || actor.role === "HOD") && group.guideId === actor.id;
   if (!isAssignedGuide && actor.role !== "HOD") {
     throw new ApiDomainError("FORBIDDEN", "Only the assigned guide or the HOD can approve marks", 403);
   }
@@ -514,9 +514,9 @@ export async function approveEvalSheets(
         tx,
       );
     }
-  });
+  }, { maxWait: 20000, timeout: 45000 });
   await onMarksApproved(groupId, config.label);
-  await notifyIfReadyForPdf(groupId);
+  triggerNotifyIfReadyForPdf(groupId);
 }
 
 export async function unlockEvalSheets(
@@ -584,7 +584,7 @@ export async function unlockEvalSheets(
         tx,
       );
     }
-  });
+  }, { maxWait: 20000, timeout: 45000 });
   await onMarksUnlocked(groupId, config.label);
 }
 

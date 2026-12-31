@@ -31,5 +31,6 @@ No schema, permission, audit-log or UI change.
   to every query. The session pooler (port 5432) was 2-4x faster on warm reads in a local benchmark.
 - Possible indexes: `Group.guideId`, `GroupMember.userId`, `Competition.groupId`,
   `PaperPublication.groupId`, `PdfExport.groupId`.
-- Five test suites (admin-service based) cannot load because Vitest does not resolve `server-only`.
-  With a stub, 7 of their 31 tests fail because they call web services outside a Next.js request.
+- 12 tests fail on `main` and equally on this branch (completion, sponsored, auth, notifications,
+  group-info, signoff, schedule). `activity-chart.test.ts` can also fail at random when two
+  generated templates get the same `sortOrder`.

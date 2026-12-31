@@ -31,6 +31,7 @@ export default async function StudentActivityMonthPage({
     <div>
       {print ? null : <MonthTabs baseHref="/student/activity" current={params.month} />}
       <ActivityChartScreen
+        key={`${chart.group.id}-${params.month}`}
         groupId={chart.group.id}
         groupNo={chart.group.groupNo}
         guideName={chart.guideName}

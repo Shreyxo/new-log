@@ -24,6 +24,8 @@ const sansTitle = Arimo({
   display: "swap",
 });
 
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "Digital BE Project Log Book — APCOE&R",
   description:

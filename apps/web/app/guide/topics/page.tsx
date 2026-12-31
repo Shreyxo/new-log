@@ -19,12 +19,17 @@ export const metadata = { title: "Topic finalization — Digital BE Log Book" };
 
 /** Guide index of assigned groups whose project topics need scoring (F8). */
 export default async function GuideTopicsPage() {
-  const user = await requireRole("GUIDE");
+  const user = await requireRole(["GUIDE", "HOD"]);
   const groups = await listGuideTopicGroups(user.id);
 
   return (
     <div className="min-h-screen bg-neutral-100">
-      <AppHeader name={user.name} role="Guide / Reviewer" homeHref="/guide" />
+      <AppHeader
+        name={user.name}
+        role={user.role === "HOD" ? "HOD · Guide / Reviewer" : "Guide / Reviewer"}
+        homeHref="/guide"
+        switchLink={user.role === "HOD" ? { href: "/hod", label: "HOD dashboard" } : undefined}
+      />
       <main className="mx-auto max-w-4xl space-y-4 px-4 py-8">
         <Card>
           <CardHeader>

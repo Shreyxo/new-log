@@ -16,7 +16,8 @@ export const metadata = { title: "Guide dashboard — Digital BE Log Book" };
  * reviews and mark sheets).
  */
 export default async function GuideDashboardPage() {
-  const user = await requireRole("GUIDE");
+  const user = await requireRole(["GUIDE", "HOD"]);
+  const isHod = user.role === "HOD";
   const [overview, recent] = await Promise.all([
     getGuideOverview(user.id),
     listRecentActivity({ id: user.id, role: user.role }, 8),
@@ -24,16 +25,40 @@ export default async function GuideDashboardPage() {
 
   return (
     <div className="min-h-screen bg-neutral-100">
-      <AppHeader name={user.name} role="Guide / Reviewer" homeHref="/guide" />
+      <AppHeader
+        name={user.name}
+        role={isHod ? "HOD · Guide / Reviewer" : "Guide / Reviewer"}
+        homeHref="/guide"
+        switchLink={isHod ? { href: "/hod", label: "HOD dashboard" } : undefined}
+      />
       <main className="mx-auto max-w-4xl space-y-4 px-4 py-8">
         <Card>
-          <CardHeader>
-            <CardTitle>Welcome, {user.name}</CardTitle>
-            <CardDescription>
-              {overview.length === 0
-                ? "No groups are assigned to you yet. The HOD assigns one guide per group."
-                : `${overview.length} assigned group(s).`}
-            </CardDescription>
+          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle>Welcome, {user.name}</CardTitle>
+              <CardDescription>
+                {overview.length === 0 ? (
+                  isHod ? (
+                    <>
+                      No groups are assigned to your HOD account yet. Assign yourself under{" "}
+                      <Link className="underline underline-offset-2" href="/hod/assignments">
+                        Assignments
+                      </Link>{" "}
+                      to manage your guided groups here.
+                    </>
+                  ) : (
+                    "No groups are assigned to you yet. The HOD assigns one guide per group."
+                  )
+                ) : (
+                  `${overview.length} assigned group(s).`
+                )}
+              </CardDescription>
+            </div>
+            {isHod ? (
+              <Button asChild variant="outline" size="sm">
+                <Link href="/hod">Back to HOD dashboard</Link>
+              </Button>
+            ) : null}
           </CardHeader>
         </Card>
 

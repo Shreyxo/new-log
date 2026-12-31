@@ -1,0 +1,34 @@
+import { buildVerificationEmail } from "./templates";
+import { sendEmail, type SendEmailResult } from "./transporter";
+
+export interface SendVerificationInput {
+  to: string;
+  name?: string;
+  otp: string;
+}
+
+export async function sendVerificationEmail(
+  input: SendVerificationInput,
+): Promise<SendEmailResult> {
+  const emailDomain = input.to.split("@")[1] || "unknown";
+  console.info(`[AUTH] Verification OTP email requested for domain=@${emailDomain}`);
+
+  const content = buildVerificationEmail({
+    name: input.name,
+    otp: input.otp,
+  });
+
+  const result = await sendEmail({
+    to: input.to,
+    recipientName: input.name,
+    subject: content.subject,
+    text: content.text,
+    html: content.html,
+  });
+
+  console.info(
+    `[AUTH] Verification OTP email sent: recipientDomain=@${emailDomain}, provider=${result.provider}, durationMs=${result.durationMs}`,
+  );
+
+  return result;
+}

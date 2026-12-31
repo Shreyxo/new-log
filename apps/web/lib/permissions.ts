@@ -2,6 +2,8 @@ import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
 import { authOptions } from "@/lib/auth";
 import { homeForRole, isRole, type Role } from "@/lib/roles";
+import { getFirebaseSessionUser } from "@/lib/session";
+import { prisma } from "@/lib/prisma";
 
 /**
  * Server-side permission checks. Every action and route calls into this module;
@@ -24,21 +26,56 @@ export type GroupLike = {
 };
 
 export async function getCurrentUser(): Promise<CurrentUser | null> {
-  const session = await getServerSession(authOptions);
-  const user = session?.user;
-  if (!user?.id || !isRole(user.role)) return null;
-  return {
-    id: user.id,
-    name: user.name ?? "",
-    email: user.email ?? "",
-    role: user.role,
-  };
+  try {
+    const session = await getServerSession(authOptions);
+    const user = session?.user;
+    if (user?.id && isRole(user.role)) {
+      return {
+        id: user.id,
+        name: user.name ?? "",
+        email: user.email ?? "",
+        role: user.role,
+      };
+    }
+  } catch (err) {
+    console.warn("[AUTH] getServerSession error:", err);
+  }
+
+  // Fallback to Firebase session cookie
+  try {
+    const fbUser = await getFirebaseSessionUser();
+    if (fbUser) return fbUser;
+  } catch (err) {
+    console.warn("[AUTH] getFirebaseSessionUser error:", err);
+  }
+
+  // Development / test bypass when authentication is disabled
+  if (process.env.DISABLE_AUTH === "true") {
+    return {
+      id: "cmvtzb1is0000z7zinbrgfzae",
+      name: "Dr.Rama Gaikwad",
+      email: "rama.gaikwad@abmspcoerpune.org",
+      role: "HOD",
+    };
+  }
+
+  return null;
 }
 
 /** Requires any logged-in user, otherwise redirects to /login. */
 export async function requireUser(): Promise<CurrentUser> {
   const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  if (!user) {
+    if (process.env.DISABLE_AUTH === "true") {
+      return {
+        id: "cmvtzb1is0000z7zinbrgfzae",
+        name: "Dr.Rama Gaikwad",
+        email: "rama.gaikwad@abmspcoerpune.org",
+        role: "HOD",
+      };
+    }
+    redirect("/login");
+  }
   return user;
 }
 
@@ -46,7 +83,29 @@ export async function requireUser(): Promise<CurrentUser> {
 export async function requireRole(roles: Role | Role[]): Promise<CurrentUser> {
   const allowed = Array.isArray(roles) ? roles : [roles];
   const user = await requireUser();
-  if (!allowed.includes(user.role)) redirect(homeForRole(user.role));
+  if (!allowed.includes(user.role)) {
+    if (process.env.DISABLE_AUTH === "true") {
+      const targetRole = allowed[0];
+      try {
+        const match = await prisma.user.findFirst({
+          where: { role: targetRole, active: true },
+          select: { id: true, name: true, email: true, role: true },
+        });
+        if (match && isRole(match.role)) {
+          return {
+            id: match.id,
+            name: match.name,
+            email: match.email,
+            role: match.role,
+          };
+        }
+      } catch {
+        // Fallback to user if db lookup fails
+      }
+      return user;
+    }
+    redirect(homeForRole(user.role));
+  }
   return user;
 }
 
@@ -66,9 +125,9 @@ export function canEditGroupInfo(user: CurrentUser, group: GroupLike): boolean {
   return user.role === "STUDENT" && isMemberOf(user, group);
 }
 
-/** Only the guide assigned to THIS group may write marks / topic scores. */
+/** Only the guide assigned to THIS group may write marks / topic scores (including an HOD assigned as guide). */
 export function canEnterMarks(user: CurrentUser, group: GroupLike): boolean {
-  return user.role === "GUIDE" && group.guideId === user.id;
+  return (user.role === "GUIDE" || user.role === "HOD") && group.guideId === user.id;
 }
 
 /** The assigned guide or the HOD may approve submitted marks. */

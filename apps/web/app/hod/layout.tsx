@@ -6,7 +6,12 @@ export default async function HodLayout({ children }: { children: React.ReactNod
   const user = await requireRole("HOD");
   return (
     <div className="min-h-screen bg-neutral-100">
-      <AppHeader name={user.name} role="Head of Department" homeHref="/hod" />
+      <AppHeader
+        name={user.name}
+        role="Head of Department"
+        homeHref="/hod"
+        switchLink={{ href: "/guide", label: "Guide dashboard" }}
+      />
       <HodNav />
       <main className="mx-auto max-w-6xl px-4 py-6">{children}</main>
     </div>

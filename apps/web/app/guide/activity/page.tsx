@@ -26,12 +26,17 @@ function progress(entries: { status: string }[]): { verified: number; confirmed:
 
 /** Guide index of assigned groups whose activity rows need verification (F9). */
 export default async function GuideActivityPage() {
-  const user = await requireRole("GUIDE");
+  const user = await requireRole(["GUIDE", "HOD"]);
   const groups = await listGuideChartGroups(user.id);
 
   return (
     <div className="min-h-screen bg-neutral-100">
-      <AppHeader name={user.name} role="Guide / Reviewer" homeHref="/guide" />
+      <AppHeader
+        name={user.name}
+        role={user.role === "HOD" ? "HOD · Guide / Reviewer" : "Guide / Reviewer"}
+        homeHref="/guide"
+        switchLink={user.role === "HOD" ? { href: "/hod", label: "HOD dashboard" } : undefined}
+      />
       <main className="mx-auto max-w-4xl space-y-4 px-4 py-8">
         <Card>
           <CardHeader>
