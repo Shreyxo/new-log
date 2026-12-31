@@ -10,6 +10,22 @@ import { loginSchema } from "@/lib/validation/auth";
  * `user.role`, and `tokenVersion`, checked against the database so password
  * resets immediately invalidate existing sessions.
  */
+// Short-TTL memo for the jwt-callback DB revalidation below. The jwt
+// callback runs on EVERY session fetch (login getSession, dashboard layout,
+// page, and every backendApi call via getCurrentUser), and each uncached
+// run costs a web-tier -> Supabase round trip. Caching the (active,
+// tokenVersion) verdict per user+tokenVersion for 15s collapses a login
+// burst to a single query. Trade-off: password-reset/deactivation
+// revocation takes effect within <=15s instead of on the very next
+// refresh (the API-side tokenVersion check on password change is
+// unaffected). DB errors are never cached (fail-open path preserved).
+const JWT_VALIDATION_TTL_MS = 15_000;
+const jwtValidationCache = new Map<string, { active: boolean; tokenVersion: number; checkedAt: number }>();
+
+export function __resetJwtValidationCacheForTests(): void {
+  jwtValidationCache.clear();
+}
+
 export const authOptions: NextAuthOptions = {
   secret: process.env.NEXTAUTH_SECRET || "dev-only-secret-change-me-0123456789abcdef",
   session: { strategy: "jwt" },
@@ -94,12 +110,28 @@ export const authOptions: NextAuthOptions = {
       }
 
       if (token.id) {
+        const tokenVersion = (token.tokenVersion ?? 0) as number;
+        const cacheKey = `${token.id}:${tokenVersion}`;
+        const cached = jwtValidationCache.get(cacheKey);
+        if (cached && Date.now() - cached.checkedAt < JWT_VALIDATION_TTL_MS) {
+          if (!cached.active || cached.tokenVersion !== tokenVersion) {
+            token.invalidated = true;
+            delete token.id;
+            delete token.role;
+          }
+          return token;
+        }
         try {
           const dbUser = await prisma.user.findUnique({
             where: { id: token.id },
             select: { tokenVersion: true, active: true },
           });
-          if (!dbUser || !dbUser.active || dbUser.tokenVersion !== (token.tokenVersion ?? 0)) {
+          jwtValidationCache.set(cacheKey, {
+            active: Boolean(dbUser?.active),
+            tokenVersion: dbUser?.tokenVersion ?? -1,
+            checkedAt: Date.now(),
+          });
+          if (!dbUser || !dbUser.active || dbUser.tokenVersion !== tokenVersion) {
             token.invalidated = true;
             delete token.id;
             delete token.role;

@@ -1,18 +1,15 @@
 import { PrismaClient } from "@prisma/client";
 
-const defaultDbUrl =
-  "postgresql://postgres.zhlsxqbdrdctiwdaeuuq:Shreyas%40311238@aws-0-eu-west-1.pooler.supabase.com:6543/postgres?pgbouncer=true&connection_limit=5&pool_timeout=30&sslmode=require";
-
-if (!process.env.DATABASE_URL) {
-  process.env.DATABASE_URL = defaultDbUrl;
-}
+// No hard-coded fallback connection string: DATABASE_URL must be configured
+// explicitly per deployment (see apps/web/lib/prisma.ts). A silent fallback
+// to another project's database can split users across databases.
 
 const globalPrisma = globalThis as typeof globalThis & { beApiPrisma?: PrismaClient };
 
 export const prisma =
   globalPrisma.beApiPrisma ??
   new PrismaClient({
-    datasourceUrl: process.env.DATABASE_URL || defaultDbUrl,
+    datasourceUrl: process.env.DATABASE_URL,
     log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
   });
 
