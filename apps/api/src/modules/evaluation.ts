@@ -174,19 +174,32 @@ function totalOf(config: EvalKindConfig, components: Record<string, number | nul
   return config.components.reduce((sum, component) => sum + (components[component.key] ?? 0), 0);
 }
 
-async function ensureRows(groupId: string, kind: EvalKind) {
-  const members = await prisma.groupMember.findMany({
-    where: { groupId },
-    orderBy: { createdAt: "asc" },
-    select: { id: true },
+function findSheets(groupId: string, kind: EvalKind) {
+  return prisma.marksSheet.findMany({
+    where: { groupId, kind },
+    include: { approvedBy: { select: { name: true } } },
   });
-  for (const member of members) {
-    await prisma.marksSheet.upsert({
-      where: { groupId_memberId_kind: { groupId, memberId: member.id, kind } },
-      update: {},
-      create: { groupId, memberId: member.id, kind, components: "{}", status: "DRAFT" },
-    });
-  }
+}
+
+/** Members and their mark sheets; first creates a DRAFT sheet for any member without one. */
+async function loadRows(groupId: string, kind: EvalKind) {
+  const [members, sheets] = await Promise.all([
+    prisma.groupMember.findMany({
+      where: { groupId },
+      orderBy: { createdAt: "asc" },
+      select: { id: true, name: true },
+    }),
+    findSheets(groupId, kind),
+  ]);
+  const existing = new Set(sheets.map((sheet) => sheet.memberId));
+  const missing = members.filter((member) => !existing.has(member.id));
+  if (missing.length === 0) return { members, sheets };
+
+  await prisma.marksSheet.createMany({
+    data: missing.map((member) => ({ groupId, memberId: member.id, kind, components: "{}", status: "DRAFT" })),
+    skipDuplicates: true,
+  });
+  return { members, sheets: await findSheets(groupId, kind) };
 }
 
 async function assignedGroup(actor: EvalActor, groupId: string) {
@@ -199,11 +212,6 @@ async function assignedGroup(actor: EvalActor, groupId: string) {
     throw new ApiDomainError("FORBIDDEN", "Only the guide assigned to this group can write its marks", 403);
   }
   return group;
-}
-
-async function kindSheets(groupId: string, kind: EvalKind) {
-  await ensureRows(groupId, kind);
-  return prisma.marksSheet.findMany({ where: { groupId, kind } });
 }
 
 async function logAction(
@@ -243,18 +251,22 @@ export async function getEvaluationSheet(
   const config = EVAL_KINDS[kind];
   if (!config) throw new ApiDomainError("NOT_FOUND", "Unknown evaluation kind", 404);
 
-  const group = await prisma.group.findUnique({
-    where: { id: groupId },
-    include: { guide: { select: { name: true } } },
-  });
+  const [group, member] = await Promise.all([
+    prisma.group.findUnique({
+      where: { id: groupId },
+      include: { guide: { select: { name: true } } },
+    }),
+    actor?.role === "STUDENT"
+      ? prisma.groupMember.findFirst({
+          where: { groupId, userId: actor.id },
+          select: { id: true },
+        })
+      : null,
+  ]);
   if (!group) throw new ApiDomainError("GROUP_NOT_FOUND", "Group not found", 404);
 
   if (actor) {
     if (actor.role === "STUDENT") {
-      const member = await prisma.groupMember.findFirst({
-        where: { groupId, userId: actor.id },
-        select: { id: true },
-      });
       if (!member) throw new ApiDomainError("FORBIDDEN", "You cannot view another group's marks", 403);
     } else if (actor.role === "GUIDE" && group.guideId !== actor.id) {
       throw new ApiDomainError("FORBIDDEN", "Only the assigned guide can view this group's marks", 403);
@@ -263,17 +275,7 @@ export async function getEvaluationSheet(
     }
   }
 
-  await ensureRows(groupId, kind);
-
-  const members = await prisma.groupMember.findMany({
-    where: { groupId },
-    orderBy: { createdAt: "asc" },
-    select: { id: true, name: true },
-  });
-  const sheets = await prisma.marksSheet.findMany({
-    where: { groupId, kind },
-    include: { approvedBy: { select: { name: true } } },
-  });
+  const { members, sheets } = await loadRows(groupId, kind);
 
   const groupSubmit =
     sheets.length > 0
@@ -372,9 +374,8 @@ export async function saveEvalSheets(
   const group = await assignedGroup(actor, groupId);
   assertEvalOpen(group);
 
-  const members = await prisma.groupMember.findMany({ where: { groupId }, select: { id: true } });
+  const { members, sheets } = await loadRows(groupId, kind);
   const memberIds = new Set(members.map((member) => member.id));
-  const sheets = await kindSheets(groupId, kind);
   const sheetByMember = new Map(sheets.map((sheet) => [sheet.memberId, sheet]));
 
   for (const row of rows) {
@@ -435,7 +436,7 @@ export async function submitEvalSheets(
   const group = await assignedGroup(actor, groupId);
   assertEvalOpen(group);
 
-  const sheets = await kindSheets(groupId, kind);
+  const { sheets } = await loadRows(groupId, kind);
   const drafts = sheets.filter((sheet) => sheet.status === "DRAFT");
   if (drafts.length === 0) {
     throw new ApiDomainError("INVALID_STATE", "There is no draft mark sheet to submit", 409);
@@ -488,7 +489,7 @@ export async function approveEvalSheets(
   }
   assertEvalOpen(group);
 
-  const sheets = await kindSheets(groupId, kind);
+  const { sheets } = await loadRows(groupId, kind);
   const submitted = sheets.filter((sheet) => sheet.status === "SUBMITTED");
   if (submitted.length === 0) {
     throw new ApiDomainError("INVALID_STATE", "Only submitted mark sheets can be approved", 409);
@@ -554,7 +555,7 @@ export async function unlockEvalSheets(
     throw new ApiDomainError("LOCKED", "The log book is locked after the final PDF is generated", 409);
   }
 
-  const sheets = await kindSheets(groupId, kind);
+  const { sheets } = await loadRows(groupId, kind);
   const approved = sheets.filter((sheet) => sheet.status === "APPROVED");
   if (approved.length === 0) {
     throw new ApiDomainError("INVALID_STATE", "Only approved mark sheets can be unlocked", 409);

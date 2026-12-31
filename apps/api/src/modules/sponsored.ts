@@ -200,18 +200,27 @@ export async function getSponsoredSheet(
   const actor = typeof actorOrGroupId === "string" ? null : actorOrGroupId;
   const groupId = typeof actorOrGroupId === "string" ? actorOrGroupId : maybeGroupId!;
 
-  const group = await prisma.group.findUnique({
-    where: { id: groupId },
-    include: { guide: { select: { name: true } } },
-  });
+  const [group, member, meetings, feedback] = await Promise.all([
+    prisma.group.findUnique({
+      where: { id: groupId },
+      include: { guide: { select: { name: true } } },
+    }),
+    actor?.role === "STUDENT"
+      ? prisma.groupMember.findFirst({
+          where: { groupId, userId: actor.id },
+          select: { id: true },
+        })
+      : null,
+    prisma.sponsoredMeeting.findMany({
+      where: { groupId },
+      orderBy: [{ semester: "asc" }, { sortOrder: "asc" }],
+    }),
+    prisma.sponsorFeedback.findUnique({ where: { groupId } }),
+  ]);
   if (!group) throw new ApiDomainError("GROUP_NOT_FOUND", "Group not found", 404);
 
   if (actor) {
     if (actor.role === "STUDENT") {
-      const member = await prisma.groupMember.findFirst({
-        where: { groupId, userId: actor.id },
-        select: { id: true },
-      });
       if (!member) throw new ApiDomainError("FORBIDDEN", "You cannot view another group's sponsored sheet", 403);
     } else if (actor.role === "GUIDE" && group.guideId !== actor.id) {
       throw new ApiDomainError("FORBIDDEN", "Only the assigned guide can view this group's sponsored sheet", 403);
@@ -219,14 +228,6 @@ export async function getSponsoredSheet(
       throw new ApiDomainError("FORBIDDEN", "You cannot view sponsored project sheets", 403);
     }
   }
-
-  const [meetings, feedback] = await Promise.all([
-    prisma.sponsoredMeeting.findMany({
-      where: { groupId },
-      orderBy: [{ semester: "asc" }, { sortOrder: "asc" }],
-    }),
-    prisma.sponsorFeedback.findUnique({ where: { groupId } }),
-  ]);
 
   const toRow = (meeting: (typeof meetings)[number]): MeetingRow => ({
     id: meeting.id,

@@ -351,15 +351,18 @@ export async function getChecklist(
   if (!parsed.success) throw new ApiDomainError("INVALID_INPUT", "Unknown checklist term", 400);
   const texts = CHECKLIST_ITEMS[parsed.data];
 
-  const row = await prisma.checklist.upsert({
-    where: { groupId_term: { groupId, term: parsed.data } },
-    update: {},
-    create: {
-      groupId,
-      term: parsed.data,
-      items: toJson(texts.map((text) => ({ text, checked: false }))),
-    },
-  });
+  const where = { groupId_term: { groupId, term: parsed.data } };
+  const row =
+    (await prisma.checklist.findUnique({ where })) ??
+    (await prisma.checklist.upsert({
+      where,
+      update: {},
+      create: {
+        groupId,
+        term: parsed.data,
+        items: toJson(texts.map((text) => ({ text, checked: false }))),
+      },
+    }));
   const saved = fromJson<{ text: string; checked: boolean }[]>(row.items, []);
   const byText = new Map(saved.map((item) => [item.text, item.checked]));
   return {
@@ -415,12 +418,15 @@ export async function getContentPage(
   const groupId = typeof actorOrGroupId === "string" ? actorOrGroupId : groupIdOrType;
   const type = (typeof actorOrGroupId === "string" ? groupIdOrType : maybeType!) as "RTM" | "COST";
 
-  const row = await prisma.contentPage.upsert({
-    where: { groupId_type_sortOrder: { groupId, type, sortOrder: 0 } },
-    update: {},
-    create: { groupId, type, sortOrder: 0 },
-  });
-  return row;
+  const where = { groupId_type_sortOrder: { groupId, type, sortOrder: 0 } };
+  return (
+    (await prisma.contentPage.findUnique({ where })) ??
+    prisma.contentPage.upsert({
+      where,
+      update: {},
+      create: { groupId, type, sortOrder: 0 },
+    })
+  );
 }
 
 export async function saveContent(actor: RecordsActor, input: unknown) {

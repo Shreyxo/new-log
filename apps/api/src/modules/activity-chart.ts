@@ -78,45 +78,8 @@ export function isChartMonth(value: string): value is ActivityMonth {
   return (ACTIVITY_MONTHS as readonly string[]).includes(value);
 }
 
-/** Materialize one PLANNED entry per template for groups opening the month. */
-async function ensureMonthEntries(groupId: string, month: ActivityMonth): Promise<void> {
-  const templates = await prisma.activityTemplate.findMany({
-    where: { month },
-    orderBy: { sortOrder: "asc" },
-    select: { id: true },
-  });
-  if (templates.length === 0) return;
-  for (const template of templates) {
-    await prisma.activityEntry.upsert({
-      where: { groupId_templateId: { groupId, templateId: template.id } },
-      update: {},
-      create: { groupId, templateId: template.id, month, status: "PLANNED" },
-    });
-  }
-}
-
-/** One month chart for a group, with entries and both e-signatures. */
-export async function getMonthChart(actor: ActivityChartActor, groupId: string, month: ActivityMonth): Promise<MonthChart> {
-  if (!isChartMonth(month)) {
-    throw new ApiDomainError("INVALID_INPUT", "Unknown activity month");
-  }
-  const group = await prisma.group.findUnique({
-    where: { id: groupId },
-    include: { guide: { select: { name: true } } },
-  });
-  if (!group) throw new ApiDomainError("GROUP_NOT_FOUND", "Group not found");
-  if (actor.role === "STUDENT") {
-    const membership = await prisma.groupMember.findFirst({ where: { groupId, userId: actor.id }, select: { id: true } });
-    if (!membership) throw new ApiDomainError("FORBIDDEN", "You cannot view another group's activity chart");
-  } else if (actor.role === "GUIDE" && group.guideId !== actor.id) {
-    throw new ApiDomainError("FORBIDDEN", "Only the assigned guide can view this group's activity chart");
-  } else if (!["GUIDE", "HOD"].includes(actor.role)) {
-    throw new ApiDomainError("FORBIDDEN", "You cannot view activity charts");
-  }
-
-  await ensureMonthEntries(groupId, month);
-
-  const entries = await prisma.activityEntry.findMany({
+function findMonthEntries(groupId: string, month: ActivityMonth) {
+  return prisma.activityEntry.findMany({
     where: { groupId, month },
     include: {
       template: { select: { sortOrder: true, text: true } },
@@ -125,6 +88,53 @@ export async function getMonthChart(actor: ActivityChartActor, groupId: string, 
     },
     orderBy: { template: { sortOrder: "asc" } },
   });
+}
+
+/** The month's rows; first materializes one PLANNED entry per missing template. */
+async function loadMonthEntries(groupId: string, month: ActivityMonth) {
+  const [templates, entries] = await Promise.all([
+    prisma.activityTemplate.findMany({
+      where: { month },
+      orderBy: { sortOrder: "asc" },
+      select: { id: true },
+    }),
+    findMonthEntries(groupId, month),
+  ]);
+  const existing = new Set(entries.map((entry) => entry.templateId));
+  const missing = templates.filter((template) => !existing.has(template.id));
+  if (missing.length === 0) return entries;
+
+  await prisma.activityEntry.createMany({
+    data: missing.map((template) => ({ groupId, templateId: template.id, month, status: "PLANNED" })),
+    skipDuplicates: true,
+  });
+  return findMonthEntries(groupId, month);
+}
+
+/** One month chart for a group, with entries and both e-signatures. */
+export async function getMonthChart(actor: ActivityChartActor, groupId: string, month: ActivityMonth): Promise<MonthChart> {
+  if (!isChartMonth(month)) {
+    throw new ApiDomainError("INVALID_INPUT", "Unknown activity month");
+  }
+  const [group, membership] = await Promise.all([
+    prisma.group.findUnique({
+      where: { id: groupId },
+      include: { guide: { select: { name: true } } },
+    }),
+    actor.role === "STUDENT"
+      ? prisma.groupMember.findFirst({ where: { groupId, userId: actor.id }, select: { id: true } })
+      : null,
+  ]);
+  if (!group) throw new ApiDomainError("GROUP_NOT_FOUND", "Group not found");
+  if (actor.role === "STUDENT") {
+    if (!membership) throw new ApiDomainError("FORBIDDEN", "You cannot view another group's activity chart");
+  } else if (actor.role === "GUIDE" && group.guideId !== actor.id) {
+    throw new ApiDomainError("FORBIDDEN", "Only the assigned guide can view this group's activity chart");
+  } else if (!["GUIDE", "HOD"].includes(actor.role)) {
+    throw new ApiDomainError("FORBIDDEN", "You cannot view activity charts");
+  }
+
+  const entries = await loadMonthEntries(groupId, month);
 
   return {
     group: {

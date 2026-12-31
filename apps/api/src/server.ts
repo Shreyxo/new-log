@@ -130,7 +130,7 @@ import {
   updateGuide,
   type AdminActor,
 } from "./modules/admin.js";
-import { listForUser, markAllRead } from "./modules/notifications.js";
+import { flushEmails, listForUser, markAllRead } from "./modules/notifications.js";
 import {
   getGroupCompletion,
   getGroupCompletions,
@@ -1192,7 +1192,9 @@ server.listen(port, "0.0.0.0", () => {
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     server.close(() => {
-      void prisma.$disconnect().finally(() => process.exit(0));
+      void flushEmails()
+        .then(() => prisma.$disconnect())
+        .finally(() => process.exit(0));
     });
   });
 }

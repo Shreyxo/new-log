@@ -118,25 +118,71 @@ async function assignedGroup(actor: ReviewActor, groupId: string) {
   return group;
 }
 
+/** The group's form for this template, with a score row per question; creates only what is missing. */
 async function ensureForm(groupId: string, templateId: string, guideId: string | null) {
-  const form = await prisma.reviewForm.upsert({
-    where: { groupId_templateId: { groupId, templateId } },
-    update: {},
-    create: { groupId, templateId, guideId, status: "DRAFT" },
-  });
-  const questions = await prisma.reviewQuestion.findMany({
-    where: { templateId },
-    orderBy: { questionNo: "asc" },
-    select: { id: true },
-  });
-  for (const question of questions) {
-    await prisma.reviewScore.upsert({
-      where: { formId_questionId: { formId: form.id, questionId: question.id } },
+  const where = { groupId_templateId: { groupId, templateId } };
+  const [existing, questions] = await Promise.all([
+    prisma.reviewForm.findUnique({ where }),
+    prisma.reviewQuestion.findMany({
+      where: { templateId },
+      orderBy: { questionNo: "asc" },
+      select: { id: true, scores: { where: { form: { groupId } }, select: { id: true } } },
+    }),
+  ]);
+  const form =
+    existing ??
+    (await prisma.reviewForm.upsert({
+      where,
       update: {},
-      create: { formId: form.id, questionId: question.id },
+      create: { groupId, templateId, guideId, status: "DRAFT" },
+    }));
+  const missing = questions.filter((question) => question.scores.length === 0);
+  if (missing.length > 0) {
+    await prisma.reviewScore.createMany({
+      data: missing.map((question) => ({ formId: form.id, questionId: question.id })),
+      skipDuplicates: true,
     });
   }
   return form;
+}
+
+function findSheetForm(groupId: string, templateId: string) {
+  return prisma.reviewForm.findUnique({
+    where: { groupId_templateId: { groupId, templateId } },
+    include: {
+      submittedBy: { select: { name: true } },
+      approvedBy: { select: { name: true } },
+    },
+  });
+}
+
+function findSheetQuestions(groupId: string, templateId: string) {
+  return prisma.reviewQuestion.findMany({
+    where: { templateId },
+    orderBy: { questionNo: "asc" },
+    include: {
+      scores: {
+        where: { form: { groupId } },
+        include: { signedBy: { select: { name: true } } },
+      },
+    },
+  });
+}
+
+async function loadSheet(groupId: string, templateId: string, guideId: string | null) {
+  const [form, questions] = await Promise.all([
+    findSheetForm(groupId, templateId),
+    findSheetQuestions(groupId, templateId),
+  ]);
+  if (form && questions.every((question) => question.scores.length > 0)) return { form, questions };
+
+  await ensureForm(groupId, templateId, guideId);
+  const [createdForm, createdQuestions] = await Promise.all([
+    findSheetForm(groupId, templateId),
+    findSheetQuestions(groupId, templateId),
+  ]);
+  if (!createdForm) throw new ApiDomainError("NOT_FOUND", "That review does not exist", 404);
+  return { form: createdForm, questions: createdQuestions };
 }
 
 async function logAction(
@@ -173,18 +219,23 @@ export async function getReviewSheet(
   const groupId = typeof actorOrGroupId === "string" ? actorOrGroupId : groupIdOrReviewType;
   const reviewType = typeof actorOrGroupId === "string" ? groupIdOrReviewType : maybeReviewType!;
 
-  const group = await prisma.group.findUnique({
-    where: { id: groupId },
-    include: { guide: { select: { name: true } } },
-  });
+  const [group, member, template] = await Promise.all([
+    prisma.group.findUnique({
+      where: { id: groupId },
+      include: { guide: { select: { name: true } } },
+    }),
+    actor?.role === "STUDENT"
+      ? prisma.groupMember.findFirst({
+          where: { groupId, userId: actor.id },
+          select: { id: true },
+        })
+      : null,
+    prisma.reviewTemplate.findUnique({ where: { reviewType } }),
+  ]);
   if (!group) throw new ApiDomainError("GROUP_NOT_FOUND", "Group not found", 404);
 
   if (actor) {
     if (actor.role === "STUDENT") {
-      const member = await prisma.groupMember.findFirst({
-        where: { groupId, userId: actor.id },
-        select: { id: true },
-      });
       if (!member) throw new ApiDomainError("FORBIDDEN", "You cannot view another group's reviews", 403);
     } else if (actor.role === "GUIDE" && group.guideId !== actor.id) {
       throw new ApiDomainError("FORBIDDEN", "Only the assigned guide can view this group's reviews", 403);
@@ -193,30 +244,9 @@ export async function getReviewSheet(
     }
   }
 
-  const template = await prisma.reviewTemplate.findUnique({ where: { reviewType } });
   if (!template) throw new ApiDomainError("NOT_FOUND", "That review does not exist", 404);
 
-  await ensureForm(groupId, template.id, group.guideId);
-
-  const [form, questions] = await Promise.all([
-    prisma.reviewForm.findUniqueOrThrow({
-      where: { groupId_templateId: { groupId, templateId: template.id } },
-      include: {
-        submittedBy: { select: { name: true } },
-        approvedBy: { select: { name: true } },
-      },
-    }),
-    prisma.reviewQuestion.findMany({
-      where: { templateId: template.id },
-      orderBy: { questionNo: "asc" },
-      include: {
-        scores: {
-          where: { form: { groupId } },
-          include: { signedBy: { select: { name: true } } },
-        },
-      },
-    }),
-  ]);
+  const { form, questions } = await loadSheet(groupId, template.id, group.guideId);
 
   return {
     group: {
@@ -269,10 +299,10 @@ export async function listGroupReviewStatuses(
     });
     if (!member) throw new ApiDomainError("FORBIDDEN", "You cannot view another group's reviews", 403);
   }
-  const templates = await prisma.reviewTemplate.findMany({
-    orderBy: [{ term: "asc" }, { order: "asc" }],
-  });
-  const forms = await prisma.reviewForm.findMany({ where: { groupId } });
+  const [templates, forms] = await Promise.all([
+    prisma.reviewTemplate.findMany({ orderBy: [{ term: "asc" }, { order: "asc" }] }),
+    prisma.reviewForm.findMany({ where: { groupId }, select: { templateId: true, status: true } }),
+  ]);
   const statusByTemplate = new Map(forms.map((form) => [form.templateId, form.status]));
   return templates.map((template) => ({
     reviewType: template.reviewType,
@@ -352,15 +382,28 @@ export async function saveReviewDraft(actor: ReviewActor, input: unknown): Promi
     }
   }
 
+  // One UPDATE per distinct value set (most rows of a draft are blank); the last entry per question wins.
+  const updates = new Map<
+    string,
+    { data: { remark: string | null; grade: string | null; date: string | null }; questionIds: string[] }
+  >();
+  for (const score of new Map(scores.map((row) => [row.questionId, row])).values()) {
+    const data = {
+      remark: score.remark || null,
+      grade: score.grade || null,
+      date: template.hasDateColumn ? score.date || null : null,
+    };
+    const key = toJson(data);
+    const update = updates.get(key);
+    if (update) update.questionIds.push(score.questionId);
+    else updates.set(key, { data, questionIds: [score.questionId] });
+  }
+
   await prisma.$transaction(async (tx) => {
-    for (const score of scores) {
-      await tx.reviewScore.update({
-        where: { formId_questionId: { formId: form.id, questionId: score.questionId } },
-        data: {
-          remark: score.remark || null,
-          grade: score.grade || null,
-          date: template.hasDateColumn ? score.date || null : null,
-        },
+    for (const { data, questionIds: ids } of updates.values()) {
+      await tx.reviewScore.updateMany({
+        where: { formId: form.id, questionId: { in: ids } },
+        data,
       });
     }
     await tx.reviewForm.update({

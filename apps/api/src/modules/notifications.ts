@@ -33,7 +33,34 @@ async function groupLabel(groupId: string): Promise<string> {
   return group?.groupNo ? `Group ${group.groupNo}` : "Your group";
 }
 
-/** In-app rows for these users plus an email each. Never throws. */
+const pendingEmails = new Set<Promise<void>>();
+
+/** Emails every active user in turn; failures are logged. Never throws. */
+async function emailUsers(ids: string[], mail: NotifyMail): Promise<void> {
+  try {
+    const users = await prisma.user.findMany({
+      where: { id: { in: ids }, active: true },
+      select: { email: true },
+    });
+    for (const user of users) {
+      try {
+        await sendEmail({ to: user.email, subject: mail.subject, text: mail.text });
+      } catch (error) {
+        console.error(`notifyUsers: email to ${user.email} failed`, error);
+      }
+    }
+  } catch (error) {
+    console.error("notifyUsers: email lookup failed", error);
+  }
+}
+
+/**
+ * In-app rows for these users plus an email each. Never throws.
+ *
+ * The inbox rows are written before this resolves. The emails go out after it,
+ * so a slow mail server does not hold up the user's action; on Vercel they are
+ * awaited because a function may be frozen once it has responded.
+ */
 export async function notifyUsers(
   userIds: string[],
   type: string,
@@ -51,21 +78,14 @@ export async function notifyUsers(
     return;
   }
   if (!mail) return;
-  try {
-    const users = await prisma.user.findMany({
-      where: { id: { in: ids }, active: true },
-      select: { email: true },
-    });
-    for (const user of users) {
-      try {
-        await sendEmail({ to: user.email, subject: mail.subject, text: mail.text });
-      } catch (error) {
-        console.error(`notifyUsers: email to ${user.email} failed`, error);
-      }
-    }
-  } catch (error) {
-    console.error("notifyUsers: email lookup failed", error);
-  }
+  const delivery = emailUsers(ids, mail).finally(() => pendingEmails.delete(delivery));
+  pendingEmails.add(delivery);
+  if (process.env.VERCEL) await delivery;
+}
+
+/** Resolves once every email already queued has been attempted. */
+export async function flushEmails(): Promise<void> {
+  await Promise.all(pendingEmails);
 }
 
 export async function notifyGroupMembers(
@@ -162,9 +182,11 @@ export async function onReviewSubmitted(groupId: string, title: string): Promise
 }
 
 export async function onMarksApproved(groupId: string, what: string): Promise<void> {
-  const label = await groupLabel(groupId);
-  const memberIds = await groupMemberIds(groupId);
-  const guideId = await groupGuideId(groupId);
+  const [label, memberIds, guideId] = await Promise.all([
+    groupLabel(groupId),
+    groupMemberIds(groupId),
+    groupGuideId(groupId),
+  ]);
   await notifyUsers(
     [...memberIds, ...(guideId ? [guideId] : [])],
     "MARKS_APPROVED",
@@ -177,9 +199,11 @@ export async function onMarksApproved(groupId: string, what: string): Promise<vo
 }
 
 export async function onMarksUnlocked(groupId: string, what: string): Promise<void> {
-  const label = await groupLabel(groupId);
-  const memberIds = await groupMemberIds(groupId);
-  const guideId = await groupGuideId(groupId);
+  const [label, memberIds, guideId] = await Promise.all([
+    groupLabel(groupId),
+    groupMemberIds(groupId),
+    groupGuideId(groupId),
+  ]);
   await notifyUsers(
     [...memberIds, ...(guideId ? [guideId] : [])],
     "MARKS_UNLOCKED",

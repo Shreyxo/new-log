@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { getRecentActivityAction } from "@/lib/actions/activity";
 import type { ActivityItem } from "@/lib/services/activity";
 
 const REFRESH_MS = 10_000;
@@ -42,13 +41,18 @@ export function RecentActivityCard({ initial, limit = 12, description }: RecentA
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    const result = await getRecentActivityAction({ limit });
-    if (result.success) {
-      setItems(result.data);
+    try {
+      const response = await fetch(`/api/activity?limit=${limit}`, { cache: "no-store" });
+      const data = (await response.json()) as ActivityItem[] | { error: string };
+      if (!Array.isArray(data)) {
+        setError(data.error);
+        return;
+      }
+      setItems(data);
       setUpdatedAt(new Date().toISOString());
       setError(null);
-    } else {
-      setError(result.error);
+    } catch {
+      setError("Could not load recent activity");
     }
   }, [limit]);
 
