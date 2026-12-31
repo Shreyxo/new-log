@@ -3,97 +3,47 @@ dotenv.config();
 
 import {
   emailProvider,
-  getSenderAddress,
-  getSmtpConfig,
+  getBrevoConfig,
+  isBrevoSandbox,
   sendEmail,
-  verifySmtpHealth,
+  verifyBrevoHealth,
 } from "../apps/api/src/email/index.js";
 
 async function diagnose() {
   console.log("══════════════════════════════════════════════════════════════════");
   console.log("       Digital BE Project Logbook — Email Diagnostics Tool       ");
+  console.log("            (Brevo Transactional Email API over HTTPS)            ");
   console.log("══════════════════════════════════════════════════════════════════\n");
-
-  // Check Current Public IP
-  let publicIp = "unknown";
-  try {
-    const res = await fetch("https://api.ipify.org?format=json");
-    if (res.ok) {
-      const data = (await res.json()) as { ip: string };
-      publicIp = data.ip;
-    }
-  } catch {}
-  console.log(`[0] Current Outbound Public IP: ${publicIp}`);
 
   const provider = emailProvider();
   console.log(`[1] Detected EMAIL_PROVIDER: "${provider}"`);
+  console.log(`[2] BREVO_SANDBOX: "${isBrevoSandbox()}" (sandbox requests are validated by Brevo but NOT delivered)`);
 
-  // Check Sender
+  // Sender + API key presence (values are never printed)
   try {
-    const sender = getSenderAddress();
-    console.log(`[2] Configured EMAIL_FROM: "${sender.raw}" (Email: ${sender.email})`);
+    const config = getBrevoConfig();
+    console.log(`[3] Sender: "${config.sender.raw}"`);
+    console.log(`[4] BREVO_API_KEY: configured (length ${config.apiKey.length}; value hidden)`);
   } catch (err: any) {
-    console.error(`[2] EMAIL_FROM ERROR: ${err.message}`);
+    console.error(`[3] Brevo configuration error: ${err.message}`);
+    console.log("    Set BREVO_API_KEY and BREVO_SENDER_EMAIL (verified in Brevo -> Senders & IP).");
+    return;
   }
 
-  // Check Brevo REST API
-  const brevoApiKey = (process.env.BREVO_API_KEY || process.env.BREVO_KEY || "").trim();
-  if (brevoApiKey) {
-    console.log(`\n[3] Checking Brevo REST API (api-key: ${brevoApiKey.slice(0, 10)}...):`);
-    try {
-      const res = await fetch("https://api.brevo.com/v3/account", {
-        headers: { "api-key": brevoApiKey, accept: "application/json" },
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        console.log(`    >>> SUCCESS: Brevo API Key is VALID! Account: ${(data as any).email || "Active"}`);
-      } else {
-        console.error(`    >>> FAILED: Brevo API Key returned status ${res.status}: ${(data as any).message || ""}`);
-      }
-    } catch (e: any) {
-      console.error(`    >>> FAILED: Network error reaching Brevo API: ${e.message}`);
-    }
+  // Account / credential check
+  const health = await verifyBrevoHealth();
+  if (health.ok) {
+    console.log("[5] Brevo API key check: VALID (GET /v3/account succeeded).");
+    console.log("    This proves the key works only — it does not prove the sender is verified.");
   } else {
-    console.log("\n[3] Brevo REST API: BREVO_API_KEY is not configured.");
-    const smtpPass = (process.env.BREVO_SMTP_PASSWORD || "").trim();
-    if (smtpPass.startsWith("xsmtpsib-")) {
-      console.log("    (Note: BREVO_SMTP_PASSWORD starts with 'xsmtpsib-', which is an SMTP relay key, not a REST API key).");
-    }
+    console.error(`[5] Brevo API key check: FAILED (${health.error}). Check BREVO_API_KEY.`);
   }
 
-  // Check SMTP
-  const smtpUser = process.env.BREVO_SMTP_USER || process.env.SMTP_USER || "";
-  const smtpPass = process.env.BREVO_SMTP_PASSWORD || process.env.SMTP_PASSWORD || "";
-  if (smtpUser && smtpPass) {
-    const config = getSmtpConfig();
-    console.log(`\n[4] Checking SMTP Connection to ${config.host}:${config.port} (user: ${config.user}):`);
-    const health = await verifySmtpHealth();
-    if (health.ok) {
-      console.log("    >>> SUCCESS: SMTP connection & authentication verified!");
-    } else {
-      console.error(`    >>> FAILED: SMTP check failed with: ${health.error}`);
-      if (health.error?.includes("525") || health.error?.includes("Unauthorized IP address")) {
-        console.log("\n    [!] DIAGNOSIS: Brevo IP blocking is active for this SMTP key.");
-        console.log(`        Your server/machine IP (${publicIp}) is NOT in Brevo's Authorized IPs list.`);
-        console.log("\n    >>> HOW TO FIX BREVO 525 ERROR:");
-        console.log("        1. Log into your Brevo account (https://app.brevo.com).");
-        console.log("        2. In the top right, go to Settings -> Security -> Authorized IPs.");
-        console.log("        3. In the 'Blocking unauthorized IP addresses' section, find 'API keys and SMTP keys'.");
-        console.log("        4. Click 'Deactivate' (or click 'Authorize IP address' and add " + publicIp + ").");
-        console.log("        5. Save and retry!");
-        console.log("\n    >>> ALTERNATIVE (FOR LOCAL DEVELOPMENT):");
-        console.log("        Set EMAIL_PROVIDER=\"console\" in .env to print verification links to the terminal");
-        console.log("        and display a clickable 'Verify my email' link directly in the browser.");
-      }
-    }
-  } else {
-    console.log("\n[4] SMTP: SMTP credentials are not configured.");
-  }
-
-  // Optional live send test if email target supplied
+  // Optional live send test if email target supplied. With BREVO_SANDBOX=true
+  // Brevo drops the message by design; the result says so explicitly.
   const testRecipient = process.argv[2]?.trim();
   if (testRecipient && testRecipient.includes("@")) {
-    console.log(`\n[5] Attempting live test email to: ${testRecipient}...`);
+    console.log(`\n[6] Attempting test email to the supplied recipient (sandbox=${isBrevoSandbox()})...`);
     try {
       const res = await sendEmail({
         to: testRecipient,
@@ -101,13 +51,17 @@ async function diagnose() {
         text: "This is a test email sent from the Digital BE Log Book diagnostics tool.",
         html: "<p>This is a test email sent from the <strong>Digital BE Log Book</strong> diagnostics tool.</p>",
       });
-      console.log(`    >>> SUCCESS: Test email dispatched via ${res.provider}! (id: ${res.messageId || "n/a"})`);
+      if (res.sandbox) {
+        console.log(`    >>> SANDBOX ACCEPTED (not delivered): provider=${res.provider} id=${res.messageId || "n/a"}. Set BREVO_SANDBOX=false to send a real email.`);
+      } else {
+        console.log(`    >>> Brevo ACCEPTED the request: provider=${res.provider} id=${res.messageId || "n/a"} (acceptance is not proof of inbox delivery — check Brevo logs).`);
+      }
     } catch (err: any) {
-      console.error(`    >>> FAILED: Test email could not be sent: ${err.message}`);
+      console.error(`    >>> FAILED: ${err.message}`);
     }
   } else if (!testRecipient) {
-    console.log("\n[Tip] To test sending a live email, run:");
-    console.log("      npx tsx scripts/diagnose-email.ts your-email@domain.com");
+    console.log("\n[Tip] To test sending, run: npx tsx scripts/diagnose-email.ts your-email@domain.com");
+    console.log("      With BREVO_SANDBOX=true the request is validated but no email is delivered.");
   }
 
   console.log("\n══════════════════════════════════════════════════════════════════\n");

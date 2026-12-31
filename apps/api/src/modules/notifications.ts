@@ -54,7 +54,7 @@ async function dispatchNotificationEmails(ids: string[], mail: NotifyMail): Prom
 
 /**
  * In-app rows for these users (awaited so inbox reads immediately see them)
- * plus non-blocking background emails so user actions never wait on SMTP/API.
+ * plus non-blocking background emails so user actions never wait on the email API.
  */
 export async function notifyUsers(
   userIds: string[],

@@ -168,13 +168,34 @@ async function logAction(
 
 function getEmailDeliveryErrorMessage(error: unknown): string {
   const msg = error instanceof Error ? error.message : String(error);
-  if (msg.includes("Missing Gmail SMTP credentials")) {
+  if (
+    msg.includes("Missing Brevo") ||
+    msg.includes("BREVO_API_KEY") ||
+    msg.includes("BREVO_SENDER_EMAIL") ||
+    msg.includes("Missing sender address")
+  ) {
     return "Email service is not configured on the server. Please contact the administrator.";
   }
-  if (msg.includes("535") || msg.includes("Invalid login") || msg.includes("Authentication failed")) {
-    return "We could not send the email: Gmail SMTP authentication failed. Please verify SMTP_USER and SMTP_PASS.";
+  if (
+    msg.includes("Brevo REST API rejected") ||
+    msg.includes("401") ||
+    msg.includes("403") ||
+    msg.includes("unauthorized")
+  ) {
+    return "We could not send the email: the email provider rejected the server configuration. Please contact the administrator.";
   }
   return "We could not send the verification email. Please verify your email configuration or try again later.";
+}
+
+function isMissingEmailConfigError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  return (
+    msg.includes("Missing Brevo") ||
+    msg.includes("BREVO_API_KEY") ||
+    msg.includes("BREVO_SENDER_EMAIL") ||
+    msg.includes("Missing sender address") ||
+    msg.includes("BREVO_SANDBOX must not be enabled")
+  );
 }
 
 /** Student self-registration: creates unverified account and emails a 6-digit OTP. */
@@ -653,7 +674,7 @@ export async function requestPasswordReset(input: unknown): Promise<{
     console.error(
       `[AUTH] Password reset OTP email failed for ${user.email}: ${error instanceof Error ? error.message : String(error)}`,
     );
-    if (error instanceof Error && error.message.includes("Missing Gmail SMTP credentials")) {
+    if (isMissingEmailConfigError(error)) {
       throw new AuthError("EMAIL_FAILED", getEmailDeliveryErrorMessage(error), 500);
     }
     return genericResponse;

@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { signupSchema } from "@/lib/validation/auth";
 import { authOptions } from "@/lib/auth";
 import { sendEmail } from "../apps/api/src/email";
-import { emailProvider, getSmtpConfig } from "../apps/api/src/email/config";
+import { emailProvider, getBrevoConfig } from "../apps/api/src/email/config";
 import { sendEmail as sendEmailWeb } from "../apps/web/lib/email";
 import { emailProvider as webEmailProvider } from "../apps/web/lib/email/config";
 import {
@@ -190,7 +190,7 @@ describe("PART 1: SIGNUP OTP VERIFICATION", () => {
 
   it("rolls back user safely on email delivery failure", async () => {
     const input = newStudentInput();
-    vi.mocked(sendEmail).mockRejectedValueOnce(new Error("SMTP connection failed"));
+    vi.mocked(sendEmail).mockRejectedValueOnce(new Error("Brevo API request failed (network): fetch failed"));
 
     await expect(signupStudent(input)).rejects.toThrow(/could not send the verification email/i);
     expect(await prisma.user.findUnique({ where: { email: input.email } })).toBeNull();
@@ -321,16 +321,19 @@ describe("PART 2: FORGOT PASSWORD & OTP RESET", () => {
 });
 
 describe("PART 3: EMAIL CONFIG, EXISTING USERS & PERMISSIONS", () => {
-  it("prints OTP to console in dev when SMTP credentials are empty and fails in production", async () => {
+  it("prints OTP to console in dev without Brevo config, fails in production, and selects Brevo when configured", async () => {
     const prevProvider = process.env.EMAIL_PROVIDER;
     const prevNodeEnv = process.env.NODE_ENV;
-    const prevUser = process.env.SMTP_USER;
-    const prevPass = process.env.SMTP_PASS;
+    const prevKey = process.env.BREVO_API_KEY;
+    const prevSender = process.env.BREVO_SENDER_EMAIL;
+    const prevSenderName = process.env.BREVO_SENDER_NAME;
+    const prevSandbox = process.env.BREVO_SANDBOX;
 
     try {
       delete process.env.EMAIL_PROVIDER;
-      process.env.SMTP_USER = "";
-      process.env.SMTP_PASS = "";
+      process.env.BREVO_API_KEY = "";
+      process.env.BREVO_SENDER_EMAIL = "";
+      process.env.BREVO_SANDBOX = "false";
 
       (process.env as Record<string, string | undefined>).NODE_ENV = "development";
       expect(emailProvider()).toBe("console");
@@ -345,25 +348,43 @@ describe("PART 3: EMAIL CONFIG, EXISTING USERS & PERMISSIONS", () => {
       expect(consoleSpy).toHaveBeenCalled();
       consoleSpy.mockRestore();
 
+      // Production never falls back to console/SMTP: a missing Brevo key fails loudly.
       (process.env as Record<string, string | undefined>).NODE_ENV = "production";
-      expect(emailProvider()).toBe("gmail");
-      expect(() => getSmtpConfig()).toThrow(/SMTP_USER and SMTP_PASS/i);
+      expect(emailProvider()).toBe("brevo-api");
+      expect(() => getBrevoConfig()).toThrow(/BREVO_API_KEY/i);
       await expect(
         sendEmailWeb({ to: "student@apcoer.edu.in", subject: "OTP", text: "123456" }),
-      ).rejects.toThrow(/SMTP_USER and SMTP_PASS/i);
+      ).rejects.toThrow(/BREVO_API_KEY/i);
 
-      process.env.SMTP_USER = "sender@gmail.com";
-      process.env.SMTP_PASS = "app-password";
-      expect(emailProvider()).toBe("gmail");
-      expect(getSmtpConfig()).toEqual({ user: "sender@gmail.com", pass: "app-password" });
+      process.env.BREVO_API_KEY = "test-brevo-key";
+      process.env.BREVO_SENDER_EMAIL = "no-reply@apcoer.edu.in";
+      process.env.BREVO_SENDER_NAME = "Digital BE Project Logbook";
+      expect(emailProvider()).toBe("brevo-api");
+      expect(getBrevoConfig()).toEqual({
+        apiKey: "test-brevo-key",
+        sender: {
+          name: "Digital BE Project Logbook",
+          email: "no-reply@apcoer.edu.in",
+          raw: '"Digital BE Project Logbook" <no-reply@apcoer.edu.in>',
+        },
+        sandbox: false,
+      });
+
+      // Sandbox must never be enabled in production.
+      process.env.BREVO_SANDBOX = "true";
+      expect(() => getBrevoConfig()).toThrow(/BREVO_SANDBOX/i);
     } finally {
       if (prevProvider === undefined) delete process.env.EMAIL_PROVIDER;
       else process.env.EMAIL_PROVIDER = prevProvider;
       (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
-      if (prevUser === undefined) delete process.env.SMTP_USER;
-      else process.env.SMTP_USER = prevUser;
-      if (prevPass === undefined) delete process.env.SMTP_PASS;
-      else process.env.SMTP_PASS = prevPass;
+      if (prevKey === undefined) delete process.env.BREVO_API_KEY;
+      else process.env.BREVO_API_KEY = prevKey;
+      if (prevSender === undefined) delete process.env.BREVO_SENDER_EMAIL;
+      else process.env.BREVO_SENDER_EMAIL = prevSender;
+      if (prevSenderName === undefined) delete process.env.BREVO_SENDER_NAME;
+      else process.env.BREVO_SENDER_NAME = prevSenderName;
+      if (prevSandbox === undefined) delete process.env.BREVO_SANDBOX;
+      else process.env.BREVO_SANDBOX = prevSandbox;
     }
   });
 

@@ -27,7 +27,7 @@ export async function sendVerificationEmail(
   });
 
   console.info(
-    `[AUTH] Verification OTP email sent: recipientDomain=@${emailDomain}, provider=${result.provider}, durationMs=${result.durationMs}`,
+    `[AUTH] Verification OTP email: Brevo accepted email request. recipientDomain=@${emailDomain}, provider=${result.provider}, sandbox=${result.sandbox ?? false}, durationMs=${result.durationMs}`,
   );
 
   return result;

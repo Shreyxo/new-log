@@ -1,11 +1,15 @@
 export {
   emailProvider,
+  appEnvironment,
+  isProductionEnvironment,
   isConsoleProvider,
-  getSmtpConfig,
+  isBrevoSandbox,
+  getBrevoConfig,
   getSenderAddress,
   type EmailProviderType,
+  type AppEnvironment,
+  type BrevoConfig,
   type SenderAddress,
-  type SmtpConfig,
 } from "./config";
 
 export {
@@ -16,9 +20,12 @@ export {
 
 export {
   sendEmail,
-  verifySmtpHealth,
+  verifyBrevoHealth,
+  buildBrevoPayload,
+  BrevoApiError,
   type SendEmailInput,
   type SendEmailResult,
+  type BrevoPayload,
 } from "./transporter";
 
 export {

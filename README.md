@@ -503,7 +503,7 @@ emails (best-effort, never breaking the action): guide assignment → students +
 confirm → guide; verify → students; topic scored → HODs; topic decided → students; review
 submitted → HODs; marks approved/unlocked → students + guide; group ready-for-PDF → HODs once
 (deterministic message dedup); PDF permission granted/revoked → students. Email providers:
-`console` (dev prints), `noop` (tests), `resend` (REST, no dep), `smtp` (Nodemailer). The bell
+`console` (dev prints), `noop` (tests), `brevo-api` (Brevo Transactional REST API over HTTPS, no dep). The bell
 in the header (all roles) polls every 30 s with an unread badge, a latest-20 dropdown and
 mark-all-read.
 
@@ -511,7 +511,7 @@ mark-all-read.
 |---|---|
 | Service (fan-out, triggers, inbox) | `apps/web/lib/services/notifications.ts` |
 | Inbox actions + bell | `apps/web/lib/actions/notifications.ts`, `apps/web/components/app/notifications-bell.tsx` (wired into `AppHeader`) |
-| Email providers | `apps/web/lib/email.ts` (+ `nodemailer`) |
+| Email providers | `apps/api/src/email/` (mirrored in `apps/web/lib/email/`; Brevo REST via native `fetch`) |
 
 **Tests:** 135 tests across 20 files (`npm test`), covering every permission rule in the
 master prompt (student/other-guide/HOD mark writes refused, approval locks, HOD-only unlocks
@@ -583,8 +583,8 @@ Notes:
 - PDF generation needs a Chrome/Chromium executable: autodetected on Windows, otherwise set
   `CHROME_PATH`. Uploads live under `var/uploads/` (served via `/media/[...path]`) — back
   this directory up alongside the database file.
-- Email: `EMAIL_PROVIDER=console` logs mail (dev); use `resend` (+ `RESEND_API_KEY`) or
-  `smtp` (+ `SMTP_*`) in production with a real `EMAIL_FROM`.
+- Email: `EMAIL_PROVIDER=console` logs mail (dev); use `brevo-api` (+ `BREVO_API_KEY`,
+  `BREVO_SENDER_EMAIL`) in production with a Brevo-verified sender.
 - Google Fonts fall back to local serif/sans stacks when the network is unavailable;
   the paper look is preserved by the CSS fallbacks.
 - Uploads: Server Actions accept up to 12 MB (`apps/web/next.config.mjs`), matching the 2 MB
@@ -615,24 +615,30 @@ The API currently owns the Schedule read/update flow. Other pages and modules st
 
 If this Render Blueprint previously managed the frontend service, removing that service from `render.yaml` does not delete it. Render leaves removed Blueprint resources in place; stop or delete the old frontend service in the Render dashboard after the Vercel deployment is verified.
 
-## Email (Resend)
+## Email (Brevo)
 
-Set on Render: `EMAIL_PROVIDER=resend`, `RESEND_API_KEY` (secret), `EMAIL_FROM`.
+Set on Render: `EMAIL_PROVIDER=brevo-api`, `BREVO_API_KEY` (secret),
+`BREVO_SENDER_EMAIL`, `BREVO_SENDER_NAME` (optional name). Delivery is the
+Brevo Transactional Email REST API (`POST /v3/smtp/email` over HTTPS) — there
+is no SMTP transport to fall back to.
 
-- **Testing:** with the default sender `Digital BE Log Book <onboarding@resend.dev>`,
-  Resend only delivers to the email address of the Resend account owner. Use your
-  own address to sign up and confirm the verification mail arrives.
-- **Real users:** verify a domain in Resend (Domains → Add Domain, add the DNS
-  records it shows), then set `EMAIL_FROM` to an address on that domain, e.g.
-  `Digital BE Log Book <no-reply@yourdomain.com>`. Until the domain is verified,
-  signups for other addresses fail safely: no account is left behind and the
-  student sees "We couldn't send the verification email…" and can retry.
-- **Alternatives:** `EMAIL_PROVIDER=smtp` (e.g. Gmail with an App Password via the
-  `SMTP_*` vars) or `EMAIL_PROVIDER=console` for demos only (prints mail to the
-  server log, delivers nothing).
-- **When mail does not arrive:** check the Resend dashboard “Emails” log first
-  (rejections name the reason, e.g. unverified domain), then the spam folder, then
-  the Render service logs (send failures are logged server-side without secrets).
+- **Real users:** verify the sender (or domain, with SPF/DKIM) in Brevo
+  (Senders & IP), then set `BREVO_SENDER_EMAIL` to that verified address.
+  Until the sender is verified, Brevo rejects sends and signups fail safely:
+  no account is left behind and the student sees "We couldn't send the
+  verification email…" and can retry.
+- **Sandbox testing:** set `BREVO_SANDBOX=true` (staging/dev only — refused in
+  production) to have Brevo validate the request without delivering or
+  logging the email. That proves the key and payload, never delivery. For an
+  actual OTP delivery test set `BREVO_SANDBOX=false` and send to an inbox you
+  own, then check Brevo's transactional logs.
+- **Alternatives:** `EMAIL_PROVIDER=console` for local demos only (prints mail
+  to the server log, delivers nothing); `noop` for tests. Unknown values such
+  as `smtp`/`gmail`/`resend` are configuration errors.
+- **When mail does not arrive:** check the Brevo dashboard transactional log
+  first (rejections name the reason, e.g. unverified sender), then the spam
+  folder, then the Render service logs (send failures are logged with status
+  and provider, without secrets, OTPs, or email bodies).
 - **Demos:** set `REQUIRE_EMAIL_VERIFICATION=false` on Render and redeploy to let
   new accounts log in instantly with no mailbox. Flip it back to `"true"` (or delete
   the variable) afterwards to restore verification — no code changes needed.

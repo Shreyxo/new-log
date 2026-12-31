@@ -19,6 +19,11 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      # Deployment identity for email-provider enforcement. This blueprint is
+      # the production service; a staging service must override this to
+      # "staging" in the dashboard to allow BREVO_SANDBOX testing.
+      - key: APP_ENV
+        value: production
       - key: DATABASE_URL
         sync: false
       - key: DIRECT_URL
@@ -39,17 +44,13 @@ services:
         sync: false
       - key: EMAIL_FROM
         sync: false
-      - key: SMTP_HOST
+      - key: BREVO_API_KEY
         sync: false
-      - key: SMTP_PORT
+      - key: BREVO_SENDER_EMAIL
         sync: false
-      - key: SMTP_SECURE
+      - key: BREVO_SENDER_NAME
         sync: false
-      - key: SMTP_USER
-        sync: false
-      - key: SMTP_PASS
-        sync: false
-      - key: RESEND_API_KEY
+      - key: BREVO_SANDBOX
         sync: false
       - key: REQUIRE_EMAIL_VERIFICATION
         sync: false

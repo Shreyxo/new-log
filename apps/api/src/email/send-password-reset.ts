@@ -27,7 +27,7 @@ export async function sendPasswordResetEmail(
   });
 
   console.info(
-    `[AUTH] Password reset OTP email sent: recipientDomain=@${emailDomain}, provider=${result.provider}, durationMs=${result.durationMs}`,
+    `[AUTH] Password reset OTP email: Brevo accepted email request. recipientDomain=@${emailDomain}, provider=${result.provider}, sandbox=${result.sandbox ?? false}, durationMs=${result.durationMs}`,
   );
 
   return result;
