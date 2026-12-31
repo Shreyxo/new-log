@@ -401,7 +401,19 @@ async function handleAuthRequest(
 
   const identity = readInternalIdentity(request);
   if (!identity) {
-    sendJson(response, 401, { error: "Authentication required." });
+    // Server-to-server HMAC failure on a PUBLIC auth endpoint (signup/login/
+    // verify/reset called by the web tier with sub="system"). This is a
+    // deployment configuration mismatch (API_INTERNAL_SECRET or backend URL),
+    // never a missing user session — log the failure category (no secrets,
+    // no tokens) so staging can be diagnosed from Render logs alone.
+    const authz = request.headers.authorization || "";
+    const presented = authz.startsWith("Bearer ") ? authz.slice("Bearer ".length) : "";
+    const parts = presented.split(".");
+    const reason = !presented ? "missing-token" : parts.length !== 2 ? "malformed-token" : "invalid-signature-or-expired";
+    console.warn(
+      `[AUTH] Internal HMAC authentication failed for ${method} ${pathname}: reason=${reason} (check API_INTERNAL_SECRET matches on web and API, and that the web tier targets this backend)`,
+    );
+    sendJson(response, 401, { error: "Authentication required.", code: "INTERNAL_AUTH_FAILED" });
     return true;
   }
 

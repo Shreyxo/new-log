@@ -45,6 +45,14 @@ export function emailVerificationRequired(): boolean {
 
 function toAuthError(error: unknown): never {
   if (error instanceof BackendApiError && error.code) {
+    // Server-configuration failures must not surface to anonymous users as
+    // "Authentication required." (which reads like a missing session).
+    if (error.code === "INTERNAL_AUTH_FAILED" || error.code === "API_NOT_CONFIGURED" || error.code === "BACKEND_UNREACHABLE") {
+      throw new AuthError(
+        "EMAIL_FAILED",
+        "This service is temporarily unavailable. Please try again later or contact the administrator.",
+      );
+    }
     throw new AuthError(error.code as AuthError["code"], error.message);
   }
   if (error instanceof Error) {

@@ -36,7 +36,12 @@ async function performBackendFetch(
 ): Promise<Response> {
   const isProd = process.env.NODE_ENV === "production";
   const configuredUrl = (process.env.API_SERVICE_URL || process.env.API_BASE_URL || "").trim();
-  const baseUrl = configuredUrl || (isProd ? "https://be-logbook-api.onrender.com" : "http://127.0.0.1:4000");
+  // No hard-coded production fallback: without an explicit API_SERVICE_URL /
+  // API_BASE_URL a production (or staging) deployment must fail loudly with
+  // API_NOT_CONFIGURED below instead of silently calling the production
+  // backend (which rejects the caller's HMAC as "Authentication required"
+  // and would mix staging traffic into production).
+  const baseUrl = configuredUrl || (isProd ? "" : "http://127.0.0.1:4000");
 
   if (!baseUrl) {
     throw new BackendApiError(
