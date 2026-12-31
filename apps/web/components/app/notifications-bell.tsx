@@ -11,7 +11,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { markAllReadAction, myNotificationsAction } from "@/lib/actions/notifications";
+import { markAllReadAction } from "@/lib/actions/notifications";
 import { formatDateTime } from "@/lib/format";
 
 type InboxItem = {
@@ -32,11 +32,11 @@ export function NotificationsBell() {
   const [open, setOpen] = useState(false);
 
   async function load() {
-    const result = await myNotificationsAction(20);
-    if (result.success) {
-      setItems(result.data.items);
-      setUnread(result.data.unread);
-    }
+    const response = await fetch("/api/notifications", { cache: "no-store" }).catch(() => null);
+    if (!response?.ok) return;
+    const inbox = (await response.json()) as { items: InboxItem[]; unread: number };
+    setItems(inbox.items);
+    setUnread(inbox.unread);
   }
 
   useEffect(() => {

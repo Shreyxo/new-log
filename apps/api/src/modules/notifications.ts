@@ -33,6 +33,8 @@ async function groupLabel(groupId: string): Promise<string> {
   return group?.groupNo ? `Group ${group.groupNo}` : "Your group";
 }
 
+const pendingEmails = new Set<Promise<void>>();
+
 async function dispatchNotificationEmails(ids: string[], mail: NotifyMail): Promise<void> {
   try {
     const users = await prisma.user.findMany({
@@ -55,6 +57,8 @@ async function dispatchNotificationEmails(ids: string[], mail: NotifyMail): Prom
 /**
  * In-app rows for these users (awaited so inbox reads immediately see them)
  * plus non-blocking background emails so user actions never wait on SMTP/API.
+ * On Vercel the emails are awaited, because a function may be frozen once it
+ * has responded.
  */
 export async function notifyUsers(
   userIds: string[],
@@ -73,7 +77,14 @@ export async function notifyUsers(
     return;
   }
   if (!mail) return;
-  void dispatchNotificationEmails(ids, mail);
+  const delivery = dispatchNotificationEmails(ids, mail).finally(() => pendingEmails.delete(delivery));
+  pendingEmails.add(delivery);
+  if (process.env.VERCEL) await delivery;
+}
+
+/** Resolves once every email already queued has been attempted. */
+export async function flushEmails(): Promise<void> {
+  await Promise.all(pendingEmails);
 }
 
 export async function notifyGroupMembers(

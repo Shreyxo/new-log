@@ -102,18 +102,25 @@ export async function getExaminerSheet(
   const parsed = examinerTermSchema.safeParse(term);
   if (!parsed.success) throw new ApiDomainError("INVALID_INPUT", "Unknown feedback term", 400);
 
-  const group = await prisma.group.findUnique({
-    where: { id: groupId },
-    include: { guide: { select: { name: true } } },
-  });
+  const [group, member, row] = await Promise.all([
+    prisma.group.findUnique({
+      where: { id: groupId },
+      include: { guide: { select: { name: true } } },
+    }),
+    actor?.role === "STUDENT"
+      ? prisma.groupMember.findFirst({
+          where: { groupId, userId: actor.id },
+          select: { id: true },
+        })
+      : null,
+    prisma.examinerFeedback.findUnique({
+      where: { groupId_term: { groupId, term: parsed.data } },
+    }),
+  ]);
   if (!group) throw new ApiDomainError("GROUP_NOT_FOUND", "Group not found", 404);
 
   if (actor) {
     if (actor.role === "STUDENT") {
-      const member = await prisma.groupMember.findFirst({
-        where: { groupId, userId: actor.id },
-        select: { id: true },
-      });
       if (!member) throw new ApiDomainError("FORBIDDEN", "You cannot view another group's feedback", 403);
     } else if (actor.role === "GUIDE" && group.guideId !== actor.id) {
       throw new ApiDomainError("FORBIDDEN", "Only the assigned guide can view this group's feedback", 403);
@@ -121,10 +128,6 @@ export async function getExaminerSheet(
       throw new ApiDomainError("FORBIDDEN", "You cannot view examiner feedback", 403);
     }
   }
-
-  const row = await prisma.examinerFeedback.findUnique({
-    where: { groupId_term: { groupId, term: parsed.data } },
-  });
 
   return {
     group: {

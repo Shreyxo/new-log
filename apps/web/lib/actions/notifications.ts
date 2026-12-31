@@ -2,22 +2,9 @@
 
 import { getCurrentUser } from "@/lib/permissions";
 import { AppError } from "@/lib/errors";
-import { listForUser, markAllRead } from "@/lib/services/notifications";
+import { markAllRead } from "@/lib/services/notifications";
 
-/** In-app inbox (F17): latest notifications and mark-all-read. */
-
-export async function myNotificationsAction(limit = 20) {
-  try {
-    const user = await getCurrentUser();
-    if (!user) throw new AppError("UNAUTHENTICATED", "Please sign in");
-    const data = await listForUser(user.id, typeof limit === "number" ? limit : 20);
-    return { success: true, data } as const;
-  } catch (error) {
-    if (error instanceof AppError) return { success: false, error: error.message } as const;
-    console.error("notifications action failed", error);
-    return { success: false, error: "Something went wrong. Please try again." } as const;
-  }
-}
+/** In-app inbox (F17): mark-all-read. The bell polls /api/notifications. */
 
 export async function markAllReadAction() {
   try {

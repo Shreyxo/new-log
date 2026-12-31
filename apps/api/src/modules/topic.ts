@@ -120,24 +120,27 @@ function emptyTopic(topicNo: number): TopicData {
 
 /** The full Topic 1 + Topic 2 sheet for a group, ready to render or score. */
 export async function getTopicSheet(actor: TopicActor, groupId: string): Promise<TopicSheet> {
-  const group = await prisma.group.findUnique({
-    where: { id: groupId },
-    include: { guide: { select: { name: true } } },
-  });
+  const [group, member, rows] = await Promise.all([
+    prisma.group.findUnique({
+      where: { id: groupId },
+      include: { guide: { select: { name: true } } },
+    }),
+    actor.role === "STUDENT"
+      ? prisma.groupMember.findFirst({ where: { groupId, userId: actor.id }, select: { id: true } })
+      : null,
+    prisma.topicProposal.findMany({
+      where: { groupId },
+      include: { approvedBy: { select: { name: true } } },
+    }),
+  ]);
   if (!group) throw new ApiDomainError("GROUP_NOT_FOUND", "Group not found");
   if (actor.role === "STUDENT") {
-    const member = await prisma.groupMember.findFirst({ where: { groupId, userId: actor.id }, select: { id: true } });
     if (!member) throw new ApiDomainError("FORBIDDEN", "You cannot view another group's topics");
   } else if (actor.role === "GUIDE" && group.guideId !== actor.id) {
     throw new ApiDomainError("FORBIDDEN", "Only the assigned guide can view this group's topics");
   } else if (!["GUIDE", "HOD"].includes(actor.role)) {
     throw new ApiDomainError("FORBIDDEN", "You cannot view topic sheets");
   }
-
-  const rows = await prisma.topicProposal.findMany({
-    where: { groupId },
-    include: { approvedBy: { select: { name: true } } },
-  });
 
   const scoreAudits = rows.length
     ? await prisma.auditLog.findMany({

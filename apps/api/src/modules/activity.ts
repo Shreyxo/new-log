@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 
 /**
@@ -100,96 +100,57 @@ function summarise(action: string): string {
   return ACTION_LABELS[action] ?? action.toLowerCase().replace(/_/g, " ");
 }
 
+/** Tables whose audit rows belong to a group through their `groupId` column. */
+const GROUP_ENTITIES = [
+  "GroupMember",
+  "GroupInvite",
+  "ActivityEntry",
+  "TopicProposal",
+  "ReviewForm",
+  "MarksSheet",
+  "ExaminerFeedback",
+  "Competition",
+  "PaperPublication",
+  "Checklist",
+  "ContentPage",
+  "SponsoredMeeting",
+  "SponsorFeedback",
+  "PdfExport",
+] as const;
+
 /** Builds the Prisma `where` clause that scopes the audit trail to `actor`. */
 async function activityWhere(actor: ActivityActor): Promise<Prisma.AuditLogWhereInput> {
   if (actor.role === "HOD") return {};
 
-  const groups = await prisma.group.findMany({
-    where:
-      actor.role === "GUIDE"
-        ? { guideId: actor.id }
-        : { members: { some: { userId: actor.id } } },
-    select: { id: true },
-  });
-  const groupIds = groups.map((group) => group.id);
+  // One round trip for every id in the actor's groups: this feed is polled by each open dashboard.
+  const myGroups =
+    actor.role === "GUIDE"
+      ? Prisma.sql`SELECT "id" FROM "Group" WHERE "guideId" = ${actor.id}`
+      : Prisma.sql`SELECT "groupId" AS "id" FROM "GroupMember" WHERE "userId" = ${actor.id}`;
+  const selects = [
+    Prisma.sql`SELECT 'Group' AS "entity", "id" FROM my_groups`,
+    ...GROUP_ENTITIES.map((entity) => {
+      // Table names come from the constant list above, never from input.
+      const table = Prisma.raw(`"${entity}"`);
+      return Prisma.sql`SELECT ${Prisma.raw(`'${entity}'`)}, "id" FROM ${table} WHERE "groupId" IN (SELECT "id" FROM my_groups)`;
+    }),
+  ];
+  const rows = await prisma.$queryRaw<{ entity: string; id: string }[]>(
+    Prisma.sql`WITH my_groups AS (${myGroups}) ${Prisma.join(selects, " UNION ALL ")}`,
+  );
 
-  const [members, invites, entries, topics, forms, sheets, feedback, competitions, papers, checklists, pages, meetings, sponsorRows, pdfs] =
-    await Promise.all([
-    groupIds.length
-      ? prisma.groupMember.findMany({ where: { groupId: { in: groupIds } }, select: { id: true } })
-      : Promise.resolve([]),
-    groupIds.length
-      ? prisma.groupInvite.findMany({ where: { groupId: { in: groupIds } }, select: { id: true } })
-      : Promise.resolve([]),
-    groupIds.length
-      ? prisma.activityEntry.findMany({
-          where: { groupId: { in: groupIds } },
-          select: { id: true },
-        })
-      : Promise.resolve([]),
-    groupIds.length
-      ? prisma.topicProposal.findMany({ where: { groupId: { in: groupIds } }, select: { id: true } })
-      : Promise.resolve([]),
-    groupIds.length
-      ? prisma.reviewForm.findMany({ where: { groupId: { in: groupIds } }, select: { id: true } })
-      : Promise.resolve([]),
-    groupIds.length
-      ? prisma.marksSheet.findMany({ where: { groupId: { in: groupIds } }, select: { id: true } })
-      : Promise.resolve([]),
-    groupIds.length
-      ? prisma.examinerFeedback.findMany({
-          where: { groupId: { in: groupIds } },
-          select: { id: true },
-        })
-      : Promise.resolve([]),
-    groupIds.length
-      ? prisma.competition.findMany({ where: { groupId: { in: groupIds } }, select: { id: true } })
-      : Promise.resolve([]),
-    groupIds.length
-      ? prisma.paperPublication.findMany({
-          where: { groupId: { in: groupIds } },
-          select: { id: true },
-        })
-      : Promise.resolve([]),
-    groupIds.length
-      ? prisma.checklist.findMany({ where: { groupId: { in: groupIds } }, select: { id: true } })
-      : Promise.resolve([]),
-    groupIds.length
-      ? prisma.contentPage.findMany({ where: { groupId: { in: groupIds } }, select: { id: true } })
-      : Promise.resolve([]),
-    groupIds.length
-      ? prisma.sponsoredMeeting.findMany({
-          where: { groupId: { in: groupIds } },
-          select: { id: true },
-        })
-      : Promise.resolve([]),
-    groupIds.length
-      ? prisma.sponsorFeedback.findMany({ where: { groupId: { in: groupIds } }, select: { id: true } })
-      : Promise.resolve([]),
-    groupIds.length
-      ? prisma.pdfExport.findMany({ where: { groupId: { in: groupIds } }, select: { id: true } })
-      : Promise.resolve([]),
-  ]);
+  const idsByEntity = new Map<string, string[]>();
+  for (const { entity, id } of rows) {
+    const ids = idsByEntity.get(entity);
+    if (ids) ids.push(id);
+    else idsByEntity.set(entity, [id]);
+  }
 
   return {
     OR: [
       { userId: actor.id },
       { entity: "ScheduleItem" },
-      { entity: "Group", entityId: { in: groupIds } },
-      { entity: "GroupMember", entityId: { in: members.map((m) => m.id) } },
-      { entity: "GroupInvite", entityId: { in: invites.map((i) => i.id) } },
-      { entity: "ActivityEntry", entityId: { in: entries.map((e) => e.id) } },
-      { entity: "TopicProposal", entityId: { in: topics.map((t) => t.id) } },
-      { entity: "ReviewForm", entityId: { in: forms.map((f) => f.id) } },
-      { entity: "MarksSheet", entityId: { in: sheets.map((s) => s.id) } },
-      { entity: "ExaminerFeedback", entityId: { in: feedback.map((f) => f.id) } },
-      { entity: "Competition", entityId: { in: competitions.map((c) => c.id) } },
-      { entity: "PaperPublication", entityId: { in: papers.map((p) => p.id) } },
-      { entity: "Checklist", entityId: { in: checklists.map((c) => c.id) } },
-      { entity: "ContentPage", entityId: { in: pages.map((p) => p.id) } },
-      { entity: "SponsoredMeeting", entityId: { in: meetings.map((m) => m.id) } },
-      { entity: "SponsorFeedback", entityId: { in: sponsorRows.map((s) => s.id) } },
-      { entity: "PdfExport", entityId: { in: pdfs.map((p) => p.id) } },
+      ...Array.from(idsByEntity, ([entity, ids]) => ({ entity, entityId: { in: ids } })),
     ],
   };
 }
